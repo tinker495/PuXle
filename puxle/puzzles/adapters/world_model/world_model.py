@@ -16,7 +16,7 @@ from flax import linen as nn
 from xtructure import FieldDescriptor, Xtructurable
 from xtructure import numpy as xnp
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.render import img_to_colored_str
 from puxle.utils import IMG_SIZE
 from puxle.world_model import (
@@ -62,6 +62,19 @@ class WorldModelPuzzle(Puzzle):
             ]
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata(
+            "WorldModelPuzzle",
+            self.action_size,
+            {
+                "architecture": self.architecture,
+                "model": None if self.path is None else Path(self.path).name,
+                "aqt_cfg": self.aqt_cfg,
+                "data_shape": list(self.data_shape),
+                "latent_shape": list(self.latent_shape),
+            },
+        )
 
     def __init__(
         self,

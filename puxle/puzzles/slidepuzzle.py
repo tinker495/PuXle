@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.utils.util import IMG_SIZE
 
 TYPE = jnp.uint8
@@ -44,6 +44,9 @@ class SlidePuzzle(Puzzle):
             ]
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata("SlidePuzzle", self.action_size, {"size": self.size})
 
     def __init__(self, size: int = 4, **kwargs):
         self.size = size

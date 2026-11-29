@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Optional
 
 import chex
@@ -14,6 +15,40 @@ from puxle.render.state_renderer import (
     make_state_img_renderer,
     make_state_str_renderer,
 )
+
+MetadataValue = str | int | float | bool | None | list[int] | list[str]
+
+
+@dataclass(frozen=True)
+class PuzzleMetadata:
+    """Everything needed to interpret a puzzle's states, actions and goals.
+
+    Consumers that persist puzzle-bound data, such as trained networks, record this and compare
+    it when they reload. ``name`` is the puzzle family, shared by goal-sampling variants such as
+    ``*Random`` and ``*Hard``. ``config`` holds every setting that changes what a state, an
+    action or the solved condition means, including class-level constants such as the number of
+    pegs, as JSON values. Settings that only change which instances are sampled, such as
+    ``initial_shuffle``, a dataset split or level file, are excluded.
+    """
+
+    name: str
+    action_size: int
+    config: Mapping[str, MetadataValue]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "action_size": self.action_size,
+            "config": dict(self.config),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "PuzzleMetadata":
+        return cls(
+            name=data["name"],
+            action_size=data["action_size"],
+            config=dict(data["config"]),
+        )
 
 
 class Puzzle(ABC):
@@ -121,6 +156,14 @@ class Puzzle(ABC):
         default is has_target, but if the target state is not fixed, you should redefine this function.
         """
         return self.has_target
+
+    def export_metadata(self) -> PuzzleMetadata:
+        """Return the puzzle family, action count and every setting that defines its meaning.
+
+        Each puzzle family implements this. A new constructor argument or class constant that
+        changes how states, actions or goals are read must be added to ``config``.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not export metadata.")
 
     def __init__(self, **kwargs):
         """Initialise the puzzle.

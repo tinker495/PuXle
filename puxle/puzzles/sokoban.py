@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -40,7 +40,7 @@ class Sokoban(Puzzle):
     """
 
     size: int = 10
-    solve_condition: "Sokoban.SolveCondition | None" = None
+    solve_condition: "Sokoban.SolveCondition"
 
     class Object(Enum):
         EMPTY = 0
@@ -67,6 +67,13 @@ class Sokoban(Puzzle):
             ]
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata(
+            "Sokoban",
+            self.action_size,
+            {"size": self.size, "solve_condition": self.solve_condition.name},
+        )
 
     def __init__(
         self,

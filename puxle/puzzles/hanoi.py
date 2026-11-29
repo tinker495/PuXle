@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -70,6 +70,13 @@ class TowerOfHanoi(Puzzle):
                 ).astype(TYPE)
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata(
+            "TowerOfHanoi",
+            self.action_size,
+            {"size": self.num_disks, "num_pegs": self.num_pegs},
+        )
 
     def __init__(self, size: int = 5, **kwargs):
         """
