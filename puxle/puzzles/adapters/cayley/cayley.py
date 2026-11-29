@@ -140,6 +140,11 @@ class CayleyPuzzle(Puzzle):
     """
 
     def export_metadata(self) -> PuzzleMetadata:
+        generators = (
+            self._perms_jax
+            if self._generators_type == _GENERATORS_TYPE_PERMUTATION
+            else self._mats_jax
+        )
         return PuzzleMetadata(
             "CayleyPuzzle",
             self.action_size,
@@ -148,6 +153,10 @@ class CayleyPuzzle(Puzzle):
                 "generators_type": self._generators_type,
                 "central_state": self._central_state_np.tolist(),
                 "action_names": list(self._action_names),
+                "generators": {
+                    "shape": generators.shape,
+                    "values": generators.tolist(),
+                },
                 "ensure_inverse_closed": self._ensure_inverse_closed,
                 "modulo": self._modulo
                 if self._generators_type == _GENERATORS_TYPE_MATRIX

@@ -1,10 +1,14 @@
 """Learned checkpoint-backed world-model puzzle adapter for PuXle."""
 
+import json
 import os
 import pickle
 import warnings
 from collections.abc import Callable, Sequence
+from functools import partial
+from hashlib import sha256
 from pathlib import Path
+from types import FunctionType
 from typing import Annotated
 
 import chex
@@ -13,6 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 from aqt.jax.v2.flax import aqt_flax
 from flax import linen as nn
+from flax import serialization
 from xtructure import FieldDescriptor, Xtructurable
 from xtructure import numpy as xnp
 
@@ -40,6 +45,36 @@ from ._nn import (
 from .presets import WorldModelPresets
 
 
+def _implementation_id(
+    factory: Callable[..., nn.Module], module: nn.Module, explicit_id: str | None
+) -> str | None:
+    cls = type(module)
+    module_id = f"{cls.__module__}.{cls.__qualname__}"
+    if explicit_id is not None:
+        if not explicit_id.strip():
+            raise ValueError("World model implementation IDs must be nonempty.")
+        return f"{module_id}#{explicit_id}"
+    bindings = ""
+    if isinstance(factory, partial):
+        if factory.args or factory.keywords:
+            arguments = [list(factory.args), factory.keywords]
+            try:
+                bindings = json.dumps(arguments, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError):
+                return None
+            if json.loads(bindings) != arguments:
+                return None
+        factory = factory.func
+    if isinstance(factory, FunctionType) and (
+        factory.__closure__ or factory.__name__ == "<lambda>"
+    ):
+        return None
+    if not isinstance(factory, (type, FunctionType)):
+        return None
+    factory_id = f"{factory.__module__}.{factory.__qualname__}{bindings}"
+    return factory_id if factory is cls else f"{factory_id} -> {module_id}"
+
+
 class WorldModelPuzzle(Puzzle):
     """Unified ``Puzzle`` adapter for learned autoencoder + transition checkpoints."""
 
@@ -64,12 +99,24 @@ class WorldModelPuzzle(Puzzle):
         return State
 
     def export_metadata(self) -> PuzzleMetadata:
+        if self._ae_implementation is None or self._wm_implementation is None:
+            missing = "ae" if self._ae_implementation is None else "wm"
+            raise ValueError(
+                f"Set {missing}_implementation_id to a stable identifier for this custom factory."
+            )
+        inverse = self.inverse_action_permutation
+        # JAX visits dictionary keys in sorted order. Flax encodes the shape, dtype and
+        # contents of each leaf, including the serving variables used after quantization.
+        model_bytes = serialization.to_bytes(jax.device_get(self.params))
         return PuzzleMetadata(
             "WorldModelPuzzle",
             self.action_size,
             {
                 "architecture": self.architecture,
-                "model": None if self.path is None else Path(self.path).name,
+                "ae_implementation": self._ae_implementation,
+                "wm_implementation": self._wm_implementation,
+                "model": sha256(model_bytes).hexdigest(),
+                "inverse_action_map": None if inverse is None else inverse.tolist(),
                 "aqt_cfg": self.aqt_cfg,
                 "data_shape": list(self.data_shape),
                 "latent_shape": list(self.latent_shape),
@@ -87,6 +134,8 @@ class WorldModelPuzzle(Puzzle):
         action_size: int | None = None,
         AE: Callable[..., nn.Module] | None = None,
         WM: Callable[..., nn.Module] | None = None,
+        ae_implementation_id: str | None = None,
+        wm_implementation_id: str | None = None,
         init_params: bool = False,
         path: str | os.PathLike[str] | None = None,
         aqt_cfg: str | None = None,
@@ -274,6 +323,12 @@ class WorldModelPuzzle(Puzzle):
         )
         if self.aqt_cfg is not None:
             self.model, self.params = self._convert_to_serving(self.params)
+        self._ae_implementation = _implementation_id(
+            ae_cls, self.model.autoencoder, ae_implementation_id
+        )
+        self._wm_implementation = _implementation_id(
+            wm_cls, self.model.world_model, wm_implementation_id
+        )
         super().__init__()
 
     @classmethod

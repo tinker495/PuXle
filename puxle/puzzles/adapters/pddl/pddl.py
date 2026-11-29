@@ -68,6 +68,7 @@ class PDDL(Puzzle):
                 "domain": self.domain.name,
                 "problem": self.problem.name,
                 "num_atoms": self.num_atoms,
+                "grounded_atoms": self.grounded_atoms,
             },
         )
 
