@@ -5,6 +5,7 @@ import os
 import pickle
 import warnings
 from collections.abc import Callable, Sequence
+from copy import deepcopy
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -46,19 +47,42 @@ from ._nn import (
 from .presets import WorldModelPresets
 
 
+def _explicit_implementation_id(prefix: str, explicit_id: str) -> str:
+    if not explicit_id.strip():
+        raise ValueError("World model implementation IDs must be nonempty.")
+    return f"{prefix}#{explicit_id}"
+
+
 def _implementation_id(
-    factory: Callable[..., nn.Module], module: nn.Module, explicit_id: str | None
+    factory: Callable[..., nn.Module], module: nn.Module | None, explicit_id: str | None
 ) -> str | None:
-    cls = type(module)
-    module_id = f"{cls.__module__}.{cls.__qualname__}"
+    module_id = (
+        ""
+        if module is None
+        else f"{type(module).__module__}.{type(module).__qualname__}"
+    )
     if explicit_id is not None:
-        if not explicit_id.strip():
-            raise ValueError("World model implementation IDs must be nonempty.")
-        return f"{module_id}#{explicit_id}"
+        return _explicit_implementation_id(module_id, explicit_id)
     bindings = ""
-    if isinstance(factory, partial):
+    if type(factory) is partial:
         if factory.args or factory.keywords:
-            arguments = [list(factory.args), factory.keywords]
+            # Flax presets bind scalar types such as jnp.float32. Keep their names
+            # separate from literal strings a custom factory could also accept.
+            type_keywords = {
+                key: f"{value.__module__}.{value.__qualname__}"
+                for key, value in factory.keywords.items()
+                if isinstance(value, type) and "<locals>" not in value.__qualname__
+            }
+            arguments: list[object] = [
+                list(factory.args),
+                {
+                    key: value
+                    for key, value in factory.keywords.items()
+                    if key not in type_keywords
+                },
+            ]
+            if type_keywords:
+                arguments.append(type_keywords)
             try:
                 bindings = json.dumps(arguments, sort_keys=True, allow_nan=False)
             except (TypeError, ValueError):
@@ -72,8 +96,14 @@ def _implementation_id(
         return None
     if not isinstance(factory, (type, FunctionType)):
         return None
+    if module is None and "<locals>" in factory.__qualname__:
+        return None
     factory_id = f"{factory.__module__}.{factory.__qualname__}{bindings}"
-    return factory_id if factory is cls else f"{factory_id} -> {module_id}"
+    return (
+        factory_id
+        if module is None or factory is type(module)
+        else f"{factory_id} -> {module_id}"
+    )
 
 
 class WorldModelPuzzle(Puzzle):
@@ -100,11 +130,15 @@ class WorldModelPuzzle(Puzzle):
         return State
 
     def export_metadata(self) -> PuzzleMetadata:
-        if self._ae_implementation is None or self._wm_implementation is None:
-            missing = "ae" if self._ae_implementation is None else "wm"
-            raise ValueError(
-                f"Set {missing}_implementation_id to a stable identifier for this custom factory."
-            )
+        for name, implementation in (
+            ("ae", self._ae_implementation),
+            ("wm", self._wm_implementation),
+            ("norm", self._norm_implementation),
+        ):
+            if implementation is None:
+                raise ValueError(
+                    f"Set {name}_implementation_id to a stable identifier for this custom factory."
+                )
         inverse = self.inverse_action_permutation
         # Freezing normalizes checkpoint mapping types before JAX visits keys in sorted
         # order. Flax encodes leaf shapes, dtypes and contents, including serving variables.
@@ -116,6 +150,7 @@ class WorldModelPuzzle(Puzzle):
                 "architecture": self.architecture,
                 "ae_implementation": self._ae_implementation,
                 "wm_implementation": self._wm_implementation,
+                "norm_implementation": self._norm_implementation,
                 "model": sha256(model_bytes).hexdigest(),
                 "inverse_action_map": None if inverse is None else inverse.tolist(),
                 "aqt_cfg": self.aqt_cfg,
@@ -141,6 +176,7 @@ class WorldModelPuzzle(Puzzle):
         path: str | os.PathLike[str] | None = None,
         aqt_cfg: str | None = None,
         norm_fn: str | Callable[[], nn.Module] | None = "batch",
+        norm_implementation_id: str | None = None,
         reverse_data: bool = False,
         inverse_action_map: Sequence[int] | None = None,
         action_strings: Sequence[str] | None = None,
@@ -247,6 +283,18 @@ class WorldModelPuzzle(Puzzle):
         )
 
         resolved_norm_fn = get_norm_fn(norm_fn)
+        self._norm_implementation = _implementation_id(resolved_norm_fn, None, None)
+        if self._norm_implementation is not None and type(resolved_norm_fn) is partial:
+            # Keep the model and its exported identity on the same bound settings.
+            resolved_norm_fn = partial(
+                resolved_norm_fn.func,
+                *deepcopy(resolved_norm_fn.args),
+                **deepcopy(resolved_norm_fn.keywords),
+            )
+        if norm_implementation_id is not None:
+            self._norm_implementation = _explicit_implementation_id(
+                self._norm_implementation or "", norm_implementation_id
+            )
 
         class total_model(nn.Module):
             autoencoder: nn.Module
