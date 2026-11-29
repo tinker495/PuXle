@@ -18,6 +18,7 @@ import numpy as np
 from aqt.jax.v2.flax import aqt_flax
 from flax import linen as nn
 from flax import serialization
+from flax.core import freeze
 from xtructure import FieldDescriptor, Xtructurable
 from xtructure import numpy as xnp
 
@@ -105,9 +106,9 @@ class WorldModelPuzzle(Puzzle):
                 f"Set {missing}_implementation_id to a stable identifier for this custom factory."
             )
         inverse = self.inverse_action_permutation
-        # JAX visits dictionary keys in sorted order. Flax encodes the shape, dtype and
-        # contents of each leaf, including the serving variables used after quantization.
-        model_bytes = serialization.to_bytes(jax.device_get(self.params))
+        # Freezing normalizes checkpoint mapping types before JAX visits keys in sorted
+        # order. Flax encodes leaf shapes, dtypes and contents, including serving variables.
+        model_bytes = serialization.to_bytes(jax.device_get(freeze(self.params)))
         return PuzzleMetadata(
             "WorldModelPuzzle",
             self.action_size,
