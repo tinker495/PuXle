@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.render.text import visible_width
 from puxle.utils.util import IMG_SIZE, coloring_str
 
@@ -236,6 +236,17 @@ class RubiksCube(Puzzle):
             ]
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata(
+            "RubiksCube",
+            self.action_size,
+            {
+                "size": self.size,
+                "metric": self.metric,
+                "color_embedding": self.color_embedding,
+            },
+        )
 
     def __init__(
         self,

@@ -1,5 +1,8 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from math import isfinite
+from types import MappingProxyType
 from typing import Annotated, Any, Optional
 
 import chex
@@ -14,6 +17,69 @@ from puxle.render.state_renderer import (
     make_state_img_renderer,
     make_state_str_renderer,
 )
+
+type MetadataValue = (
+    str
+    | int
+    | float
+    | bool
+    | None
+    | Mapping[str, MetadataValue]
+    | Sequence[MetadataValue]
+)
+
+
+def _copy_metadata(value: MetadataValue, *, frozen: bool) -> MetadataValue:
+    if isinstance(value, float) and not isfinite(value):
+        raise ValueError("Puzzle metadata numbers must be finite.")
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, Mapping):
+        if any(not isinstance(key, str) for key in value):
+            raise TypeError("Puzzle metadata object keys must be strings.")
+        fields = {k: _copy_metadata(v, frozen=frozen) for k, v in value.items()}
+        return MappingProxyType(fields) if frozen else fields
+    if isinstance(value, Sequence):
+        items = (_copy_metadata(item, frozen=frozen) for item in value)
+        return tuple(items) if frozen else list(items)
+    raise TypeError(f"Unsupported puzzle metadata value: {type(value).__name__}")
+
+
+@dataclass(frozen=True)
+class PuzzleMetadata:
+    """Everything needed to interpret a puzzle's states, actions and goals.
+
+    Consumers that persist puzzle-bound data, such as trained networks, record this and compare
+    it when they reload. ``name`` is the puzzle family, shared by goal-sampling variants such as
+    ``*Random`` and ``*Hard``. ``config`` holds every setting that changes what a state, an
+    action or the solved condition means, including class-level constants such as the number of
+    pegs, as JSON values. Settings that only change which instances are sampled, such as
+    ``initial_shuffle``, a dataset split or level file, are excluded.
+    """
+
+    name: str
+    action_size: int
+    config: Mapping[str, MetadataValue]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.config, Mapping):
+            raise TypeError("Puzzle metadata config must be a mapping.")
+        object.__setattr__(self, "config", _copy_metadata(self.config, frozen=True))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "action_size": self.action_size,
+            "config": _copy_metadata(self.config, frozen=False),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "PuzzleMetadata":
+        return cls(
+            name=data["name"],
+            action_size=data["action_size"],
+            config=data["config"],
+        )
 
 
 class Puzzle(ABC):
@@ -121,6 +187,14 @@ class Puzzle(ABC):
         default is has_target, but if the target state is not fixed, you should redefine this function.
         """
         return self.has_target
+
+    def export_metadata(self) -> PuzzleMetadata:
+        """Return the puzzle family, action count and every setting that defines its meaning.
+
+        Each puzzle family implements this. A new constructor argument or class constant that
+        changes how states, actions or goals are read must be added to ``config``.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not export metadata.")
 
     def __init__(self, **kwargs):
         """Initialise the puzzle.

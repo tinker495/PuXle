@@ -10,7 +10,7 @@ import pddl
 from pddl.core import Domain, Problem
 from xtructure import Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 
 from .formatting import (
     action_to_string as fmt_action_to_string,
@@ -59,6 +59,18 @@ class PDDL(Puzzle):
         problem: Path to a PDDL problem file **or** a ``pddl.core.Problem``
             object.
     """
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata(
+            "PDDL",
+            self.action_size,
+            {
+                "domain": self.domain.name,
+                "problem": self.problem.name,
+                "num_atoms": self.num_atoms,
+                "grounded_atoms": self.grounded_atoms,
+            },
+        )
 
     def __init__(
         self,

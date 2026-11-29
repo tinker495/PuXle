@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -58,6 +58,9 @@ class LightsOut(Puzzle):
             ]
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata("LightsOut", self.action_size, {"size": self.size})
 
     def __init__(self, size: int = 7, initial_shuffle: int = 8, **kwargs):
         self.size = size

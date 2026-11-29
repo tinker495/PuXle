@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.utils.util import IMG_SIZE
 
 # Use 16-bit unsigned integers so that problem sizes >255 are handled without overflow.
@@ -70,6 +70,9 @@ class TSP(Puzzle):
             pass
 
         return GoalSpec
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata("TSP", self.action_size, {"size": self.size})
 
     def __init__(self, size: int = 16, **kwargs):
         self.size = size

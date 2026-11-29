@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.puzzles.adapters.cayley.formatting import (
     build_action_names,
     build_cayley_string_parser,
@@ -138,6 +138,31 @@ class CayleyPuzzle(Puzzle):
     The single tensor field on the State dataclass is mode-resolved (not
     user-overridable): PERMUTATION → ``permutation``, MATRIX → ``vector``.
     """
+
+    def export_metadata(self) -> PuzzleMetadata:
+        generators = (
+            self._perms_jax
+            if self._generators_type == _GENERATORS_TYPE_PERMUTATION
+            else self._mats_jax
+        )
+        return PuzzleMetadata(
+            "CayleyPuzzle",
+            self.action_size,
+            {
+                "graph": self._graph_name,
+                "generators_type": self._generators_type,
+                "central_state": self._central_state_np.tolist(),
+                "action_names": list(self._action_names),
+                "generators": {
+                    "shape": generators.shape,
+                    "values": generators.tolist(),
+                },
+                "ensure_inverse_closed": self._ensure_inverse_closed,
+                "modulo": self._modulo
+                if self._generators_type == _GENERATORS_TYPE_MATRIX
+                else None,
+            },
+        )
 
     def __init__(
         self,

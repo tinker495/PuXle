@@ -1,6 +1,8 @@
 import jax
 import jax.numpy as jnp
 
+from puxle.core.puzzle_base import PuzzleMetadata
+
 from .maze import Maze  # Inherit from Maze
 
 
@@ -49,6 +51,9 @@ class Room(Maze):
     """
 
     room_dim: int  # Internal dimension of each room
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata("Room", self.action_size, {"size": self.size})
 
     def __init__(self, size: int = 11, prob_open_extra_door: float = 1.0, **kwargs):
         """Initialize with a specified size, calculating room dimension and

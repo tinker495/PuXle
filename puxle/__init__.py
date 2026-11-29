@@ -8,6 +8,7 @@ __version__ = "0.2.0"
 
 __all__ = [
     "Puzzle",
+    "PuzzleMetadata",
     "DotKnot",
     "TowerOfHanoi",
     "LightsOut",
@@ -39,6 +40,7 @@ __all__ = [
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "Puzzle": (".core.puzzle_base", "Puzzle"),
+    "PuzzleMetadata": (".core.puzzle_base", "PuzzleMetadata"),
     "DotKnot": (".puzzles.dotknot", "DotKnot"),
     "TowerOfHanoi": (".puzzles.hanoi", "TowerOfHanoi"),
     "LightsOut": (".puzzles.lightsout", "LightsOut"),

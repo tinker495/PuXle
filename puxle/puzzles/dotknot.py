@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.utils.util import IMG_SIZE, coloring_str
 
 TYPE = jnp.uint8
@@ -62,6 +62,13 @@ class DotKnot(Puzzle):
             ]
 
         return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata(
+            "DotKnot",
+            self.action_size,
+            {"size": self.size, "color_num": self.color_num},
+        )
 
     def __init__(self, size: int = 10, color_num: int = 4, **kwargs):
         assert size >= 4, "Size must be at least 4 for packing"

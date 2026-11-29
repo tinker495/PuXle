@@ -1,10 +1,15 @@
 """Learned checkpoint-backed world-model puzzle adapter for PuXle."""
 
+import json
 import os
 import pickle
 import warnings
 from collections.abc import Callable, Sequence
+from copy import deepcopy
+from functools import partial
+from hashlib import sha256
 from pathlib import Path
+from types import FunctionType
 from typing import Annotated
 
 import chex
@@ -13,10 +18,12 @@ import jax.numpy as jnp
 import numpy as np
 from aqt.jax.v2.flax import aqt_flax
 from flax import linen as nn
+from flax import serialization
+from flax.core import freeze
 from xtructure import FieldDescriptor, Xtructurable
 from xtructure import numpy as xnp
 
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from puxle.render import img_to_colored_str
 from puxle.utils import IMG_SIZE
 from puxle.world_model import (
@@ -38,6 +45,65 @@ from ._nn import (
     save_params_with_metadata,
 )
 from .presets import WorldModelPresets
+
+
+def _explicit_implementation_id(prefix: str, explicit_id: str) -> str:
+    if not explicit_id.strip():
+        raise ValueError("World model implementation IDs must be nonempty.")
+    return f"{prefix}#{explicit_id}"
+
+
+def _implementation_id(
+    factory: Callable[..., nn.Module], module: nn.Module | None, explicit_id: str | None
+) -> str | None:
+    module_id = (
+        ""
+        if module is None
+        else f"{type(module).__module__}.{type(module).__qualname__}"
+    )
+    if explicit_id is not None:
+        return _explicit_implementation_id(module_id, explicit_id)
+    bindings = ""
+    if type(factory) is partial:
+        if factory.args or factory.keywords:
+            # Flax presets bind scalar types such as jnp.float32. Keep their names
+            # separate from literal strings a custom factory could also accept.
+            type_keywords = {
+                key: f"{value.__module__}.{value.__qualname__}"
+                for key, value in factory.keywords.items()
+                if isinstance(value, type) and "<locals>" not in value.__qualname__
+            }
+            arguments: list[object] = [
+                list(factory.args),
+                {
+                    key: value
+                    for key, value in factory.keywords.items()
+                    if key not in type_keywords
+                },
+            ]
+            if type_keywords:
+                arguments.append(type_keywords)
+            try:
+                bindings = json.dumps(arguments, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError):
+                return None
+            if json.loads(bindings) != arguments:
+                return None
+        factory = factory.func
+    if isinstance(factory, FunctionType) and (
+        factory.__closure__ or factory.__name__ == "<lambda>"
+    ):
+        return None
+    if not isinstance(factory, (type, FunctionType)):
+        return None
+    if module is None and "<locals>" in factory.__qualname__:
+        return None
+    factory_id = f"{factory.__module__}.{factory.__qualname__}{bindings}"
+    return (
+        factory_id
+        if module is None or factory is type(module)
+        else f"{factory_id} -> {module_id}"
+    )
 
 
 class WorldModelPuzzle(Puzzle):
@@ -63,6 +129,36 @@ class WorldModelPuzzle(Puzzle):
 
         return State
 
+    def export_metadata(self) -> PuzzleMetadata:
+        for name, implementation in (
+            ("ae", self._ae_implementation),
+            ("wm", self._wm_implementation),
+            ("norm", self._norm_implementation),
+        ):
+            if implementation is None:
+                raise ValueError(
+                    f"Set {name}_implementation_id to a stable identifier for this custom factory."
+                )
+        inverse = self.inverse_action_permutation
+        # Freezing normalizes checkpoint mapping types before JAX visits keys in sorted
+        # order. Flax encodes leaf shapes, dtypes and contents, including serving variables.
+        model_bytes = serialization.to_bytes(jax.device_get(freeze(self.params)))
+        return PuzzleMetadata(
+            "WorldModelPuzzle",
+            self.action_size,
+            {
+                "architecture": self.architecture,
+                "ae_implementation": self._ae_implementation,
+                "wm_implementation": self._wm_implementation,
+                "norm_implementation": self._norm_implementation,
+                "model": sha256(model_bytes).hexdigest(),
+                "inverse_action_map": None if inverse is None else inverse.tolist(),
+                "aqt_cfg": self.aqt_cfg,
+                "data_shape": list(self.data_shape),
+                "latent_shape": list(self.latent_shape),
+            },
+        )
+
     def __init__(
         self,
         *,
@@ -74,10 +170,13 @@ class WorldModelPuzzle(Puzzle):
         action_size: int | None = None,
         AE: Callable[..., nn.Module] | None = None,
         WM: Callable[..., nn.Module] | None = None,
+        ae_implementation_id: str | None = None,
+        wm_implementation_id: str | None = None,
         init_params: bool = False,
         path: str | os.PathLike[str] | None = None,
         aqt_cfg: str | None = None,
         norm_fn: str | Callable[[], nn.Module] | None = "batch",
+        norm_implementation_id: str | None = None,
         reverse_data: bool = False,
         inverse_action_map: Sequence[int] | None = None,
         action_strings: Sequence[str] | None = None,
@@ -184,6 +283,18 @@ class WorldModelPuzzle(Puzzle):
         )
 
         resolved_norm_fn = get_norm_fn(norm_fn)
+        self._norm_implementation = _implementation_id(resolved_norm_fn, None, None)
+        if self._norm_implementation is not None and type(resolved_norm_fn) is partial:
+            # Keep the model and its exported identity on the same bound settings.
+            resolved_norm_fn = partial(
+                resolved_norm_fn.func,
+                *deepcopy(resolved_norm_fn.args),
+                **deepcopy(resolved_norm_fn.keywords),
+            )
+        if norm_implementation_id is not None:
+            self._norm_implementation = _explicit_implementation_id(
+                self._norm_implementation or "", norm_implementation_id
+            )
 
         class total_model(nn.Module):
             autoencoder: nn.Module
@@ -261,6 +372,12 @@ class WorldModelPuzzle(Puzzle):
         )
         if self.aqt_cfg is not None:
             self.model, self.params = self._convert_to_serving(self.params)
+        self._ae_implementation = _implementation_id(
+            ae_cls, self.model.autoencoder, ae_implementation_id
+        )
+        self._wm_implementation = _implementation_id(
+            wm_cls, self.model.world_model, wm_implementation_id
+        )
         super().__init__()
 
     @classmethod
