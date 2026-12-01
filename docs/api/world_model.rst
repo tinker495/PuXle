@@ -1,8 +1,11 @@
 World Models (``puxle.world_model``)
 =====================================
 
-Downloaded artifacts live below ``PUXLE_HOME/world_model``. When ``PUXLE_HOME``
-is unset, PuXle follows ``XDG_CACHE_HOME`` and then ``~/.cache/puxle``.
+Remote checkpoints and datasets resolve through the declarative manifest
+(``puxle/data/world_model/manifest.json``) or explicit ``hf://`` URIs and are
+cached read-only in ``HF_HUB_CACHE``. Locally generated datasets and training
+outputs default to ``PUXLE_HOME/world_model`` (falling back to
+``XDG_CACHE_HOME/puxle`` and ``~/.cache/puxle``).
 
 .. currentmodule:: puxle.world_model
 
