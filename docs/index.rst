@@ -19,6 +19,7 @@ A high-performance library for parallelized planning and puzzle environments bui
    tutorials/pddl_planning
    tutorials/cayley_bridge
    cli
+   contributing_artifacts
 
 
 Indices and tables

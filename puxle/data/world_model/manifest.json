@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "models": {
+    "rubikscube": {
+      "repo_id": "xtructure-family/puxle-world-models",
+      "filename": "rubikscube/model.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube_optimized": {
+      "repo_id": "xtructure-family/puxle-world-models",
+      "filename": "rubikscube_optimized/model.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban": {
+      "repo_id": "xtructure-family/puxle-world-models",
+      "filename": "sokoban/model.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban_optimized": {
+      "repo_id": "xtructure-family/puxle-world-models",
+      "filename": "sokoban_optimized/model.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    }
+  },
+  "datasets": {
+    "rubikscube": {
+      "repo_id": "xtructure-family/puxle-world-model-datasets",
+      "subpath": "rubikscube",
+      "revision": "0000000000000000000000000000000000000000",
+      "has_train_split": true
+    },
+    "rubikscube_test": {
+      "repo_id": "xtructure-family/puxle-world-model-datasets",
+      "subpath": "rubikscube_test",
+      "revision": "0000000000000000000000000000000000000000",
+      "has_train_split": false
+    },
+    "sokoban": {
+      "repo_id": "xtructure-family/puxle-world-model-datasets",
+      "subpath": "sokoban",
+      "revision": "0000000000000000000000000000000000000000",
+      "has_train_split": true
+    }
+  },
+  "presets": {
+    "RUBIKSCUBE": {
+      "architecture": "rubikscube",
+      "path": "rubikscube",
+      "data_name": "rubikscube",
+      "aqt_cfg": "int8",
+      "reverse_data": false
+    },
+    "RUBIKSCUBE_TEST": {
+      "architecture": "rubikscube",
+      "path": "rubikscube",
+      "data_name": "rubikscube_test",
+      "aqt_cfg": "int8",
+      "reverse_data": false
+    },
+    "RUBIKSCUBE_REVERSED": {
+      "architecture": "rubikscube",
+      "path": "rubikscube",
+      "data_name": "rubikscube",
+      "aqt_cfg": "int8",
+      "reverse_data": true
+    },
+    "RUBIKSCUBE_OPTIMIZED": {
+      "architecture": "rubikscube_optimized",
+      "path": "rubikscube_optimized",
+      "data_name": "rubikscube",
+      "aqt_cfg": "int8",
+      "reverse_data": false
+    },
+    "RUBIKSCUBE_OPTIMIZED_TEST": {
+      "architecture": "rubikscube_optimized",
+      "path": "rubikscube_optimized",
+      "data_name": "rubikscube_test",
+      "aqt_cfg": "int8",
+      "reverse_data": false
+    },
+    "RUBIKSCUBE_OPTIMIZED_REVERSED": {
+      "architecture": "rubikscube_optimized",
+      "path": "rubikscube_optimized",
+      "data_name": "rubikscube",
+      "aqt_cfg": "int8",
+      "reverse_data": true
+    },
+    "SOKOBAN": {
+      "architecture": "sokoban",
+      "path": "sokoban",
+      "data_name": "sokoban",
+      "aqt_cfg": "int8",
+      "reverse_data": false
+    },
+    "SOKOBAN_OPTIMIZED": {
+      "architecture": "sokoban_optimized",
+      "path": "sokoban_optimized",
+      "data_name": "sokoban",
+      "aqt_cfg": "int8",
+      "reverse_data": false
+    }
+  }
+}
