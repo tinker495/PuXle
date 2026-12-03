@@ -98,8 +98,17 @@ class Benchmark(ABC, Generic[StateT, SolveConfigT]):
         return range(len(self.dataset["states"]))
 
     @abstractmethod
-    def get_sample(self, sample_id: Hashable) -> BenchmarkSample[StateT, SolveConfigT]:
-        """Fetch the state, solve configuration and optimal action sequence for a sample."""
+    def get_sample(
+        self, sample_id: Hashable, *, include_path: bool = True
+    ) -> BenchmarkSample[StateT, SolveConfigT]:
+        """Fetch the state, solve configuration and optimal action sequence for a sample.
+
+        Args:
+            sample_id: Identifier from :meth:`sample_ids`.
+            include_path: When ``False``, skip eager per-step state path
+                reconstruction (leaving ``optimal_path=None``) while keeping
+                ``optimal_action_sequence`` and ``optimal_path_costs`` intact.
+        """
 
     def verify_solution(
         self,

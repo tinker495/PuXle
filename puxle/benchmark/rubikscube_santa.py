@@ -187,7 +187,10 @@ class RubiksCubeSantaBenchmark(Benchmark):
     def sample_ids(self) -> Iterable[Hashable]:
         return range(len(self.dataset["samples"]))
 
-    def get_sample(self, sample_id: Hashable) -> BenchmarkSample:
+    def get_sample(
+        self, sample_id: Hashable, *, include_path: bool = True
+    ) -> BenchmarkSample:
+        del include_path
         index = int(sample_id)
         sample_data = self.dataset["samples"][index]
 

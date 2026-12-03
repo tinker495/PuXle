@@ -160,7 +160,9 @@ class RubiksCubeDeepCubeABenchmark(Benchmark):
             fallback_dir,
         )
 
-    def get_sample(self, sample_id: Hashable) -> BenchmarkSample:
+    def get_sample(
+        self, sample_id: Hashable, *, include_path: bool = True
+    ) -> BenchmarkSample:
         index = int(sample_id)
         dataset = self.dataset
 
@@ -177,9 +179,10 @@ class RubiksCubeDeepCubeABenchmark(Benchmark):
             optimal_action_sequence, optimal_path_costs = self._convert_solution(
                 dataset["solutions"][index]
             )
-            optimal_path = self._build_optimal_path(
-                state, solve_config, optimal_action_sequence
-            )
+            if include_path:
+                optimal_path = self._build_optimal_path(
+                    state, solve_config, optimal_action_sequence
+                )
 
         return BenchmarkSample(
             state=state,
