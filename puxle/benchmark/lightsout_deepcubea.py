@@ -42,7 +42,10 @@ class LightsOutDeepCubeABenchmark(Benchmark):
             self._dataset_path, self._dataset_name, "puxle.data.lightsout", fallback_dir
         )
 
-    def get_sample(self, sample_id: Hashable) -> BenchmarkSample:
+    def get_sample(
+        self, sample_id: Hashable, *, include_path: bool = True
+    ) -> BenchmarkSample:
+        del include_path
         index = int(sample_id)
         dataset = self.dataset
         state = self._convert_state(dataset["states"][index])

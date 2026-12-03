@@ -97,7 +97,9 @@ class SlidePuzzleDeepCubeABenchmark(Benchmark):
             fallback_dir,
         )
 
-    def get_sample(self, sample_id: Hashable) -> BenchmarkSample:
+    def get_sample(
+        self, sample_id: Hashable, *, include_path: bool = True
+    ) -> BenchmarkSample:
         index = int(sample_id)
         dataset = self.dataset
         state = self._convert_state(dataset["states"][index])
@@ -111,9 +113,10 @@ class SlidePuzzleDeepCubeABenchmark(Benchmark):
             optimal_action_sequence, optimal_cost = self._convert_solution(
                 solutions[index]
             )
-            optimal_path = self._build_optimal_path(
-                state, solve_config, optimal_action_sequence
-            )
+            if include_path:
+                optimal_path = self._build_optimal_path(
+                    state, solve_config, optimal_action_sequence
+                )
 
         return BenchmarkSample(
             state=state,
