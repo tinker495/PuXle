@@ -2,15 +2,13 @@
 
 import json
 import os
-import pickle
-import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from types import FunctionType
-from typing import Annotated
+from typing import Annotated, Any
 
 import chex
 import jax
@@ -28,8 +26,11 @@ from puxle.render import img_to_colored_str
 from puxle.utils import IMG_SIZE
 from puxle.world_model import (
     download_world_model_dataset,
+    is_explicit_local_checkpoint_path,
+    load_world_model_checkpoint,
+    resolve_world_model_checkpoint,
     round_through_gradient,
-    world_model_data_path,
+    save_world_model_checkpoint,
 )
 
 from ._nn import (
@@ -37,12 +38,7 @@ from ._nn import (
     AutoEncoder,
     WorldModel,
     align_params_dtype,
-    download_model,
     get_norm_fn,
-    is_model_downloaded,
-    load_params_with_metadata,
-    resolve_model_path,
-    save_params_with_metadata,
 )
 from .presets import WorldModelPresets
 
@@ -198,10 +194,16 @@ class WorldModelPuzzle(Puzzle):
             if data_name is not None
             else (spec.data_name if spec is not None else None)
         )
+        resolved_data_path: str | None
         if data_path is not None:
-            resolved_data_path = str(data_path)
+            data_path_str = os.fspath(data_path)
+            resolved_data_path = data_path_str
+            is_remote_data_path = data_path_str.startswith("hf://")
+            uses_custom_data_path = not is_remote_data_path
         elif resolved_data_name is not None:
-            resolved_data_path = str(world_model_data_path(resolved_data_name))
+            resolved_data_path = None
+            is_remote_data_path = False
+            uses_custom_data_path = False
         else:
             raise ValueError(
                 "WorldModelPuzzle requires either `architecture`, `data_name`, or `data_path`."
@@ -257,13 +259,15 @@ class WorldModelPuzzle(Puzzle):
         self.architecture = architecture
         self.data_name = resolved_data_name
         self.data_path = resolved_data_path
-        self._uses_custom_data_path = data_path is not None
+        self._is_remote_data_path = is_remote_data_path
+        self._uses_custom_data_path = uses_custom_data_path
         self.data_shape = tuple(resolved_data_shape)
         self.latent_shape = tuple(resolved_latent_shape)
         self.latent_size = int(np.prod(self.latent_shape))
         self.action_size = int(resolved_action_size)
-        self.path = None if path is None else resolve_model_path(path)
+        self.path: str | None = None if path is None else os.fspath(path)
         self.metadata: dict[str, object] = {}
+        self.provenance: dict[str, Any] | None = None
         self.aqt_cfg = aqt_cfg
         self.reverse_data = reverse_data
         self.str_parse_img = str_parse_img
@@ -365,6 +369,12 @@ class WorldModelPuzzle(Puzzle):
 
         self._build_model = build_model
         self.model = build_model(aqt_flax.QuantMode.TRAIN)
+        self._ae_implementation = _implementation_id(
+            ae_cls, self.model.autoencoder, ae_implementation_id
+        )
+        self._wm_implementation = _implementation_id(
+            wm_cls, self.model.world_model, wm_implementation_id
+        )
         self.params = (
             self.get_new_params()
             if self.path is None or init_params
@@ -372,12 +382,6 @@ class WorldModelPuzzle(Puzzle):
         )
         if self.aqt_cfg is not None:
             self.model, self.params = self._convert_to_serving(self.params)
-        self._ae_implementation = _implementation_id(
-            ae_cls, self.model.autoencoder, ae_implementation_id
-        )
-        self._wm_implementation = _implementation_id(
-            wm_cls, self.model.world_model, wm_implementation_id
-        )
         super().__init__()
 
     @classmethod
@@ -424,68 +428,118 @@ class WorldModelPuzzle(Puzzle):
             jax.random.PRNGKey(seed), jnp.zeros((1, *self.data_shape))
         )
 
+    def _structural_metadata(self) -> dict[str, Any]:
+        return {
+            "architecture": self.architecture,
+            "ae_implementation": self._ae_implementation,
+            "wm_implementation": self._wm_implementation,
+            "norm_implementation": self._norm_implementation,
+            "inverse_action_map": (
+                None
+                if self._inverse_action_map_tuple is None
+                else list(self._inverse_action_map_tuple)
+            ),
+            "data_shape": list(self.data_shape),
+            "latent_shape": list(self.latent_shape),
+            "action_size": self.action_size,
+        }
+
+    def _validate_checkpoint_metadata(self, metadata: Mapping[str, Any]) -> None:
+        expected = self._structural_metadata()
+        for key, expected_value in expected.items():
+            if key not in metadata:
+                raise ValueError(
+                    f"World-model checkpoint '{self.path}' is missing required metadata field '{key}'."
+                )
+            if metadata[key] != expected_value:
+                raise ValueError(
+                    f"World-model checkpoint '{self.path}' metadata mismatch for '{key}': "
+                    f"got {metadata[key]!r}, expected {expected_value!r}."
+                )
+
     def load_model(self):
         if self.path is None:
             raise ValueError("A model path is required to load parameters.")
-        try:
-            if not is_model_downloaded(self.path):
-                download_model(self.path)
-            params, metadata = load_params_with_metadata(resolve_model_path(self.path))
-            if params is None:
-                warnings.warn(
-                    f"Loaded parameters from {self.path} are invalid or old. "
-                    "Initializing new parameters.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-                return self.get_new_params()
-            self.metadata = metadata
-            params = align_params_dtype(params)
-            if params is None:
-                raise ValueError(
-                    f"Failed to align parameter dtypes loaded from {self.path}."
-                )
-            self.model.apply(params, jnp.zeros((1, *self.data_shape)))
-            return params
-        except (
-            FileNotFoundError,
-            EOFError,
-            pickle.PickleError,
-            ValueError,
-            RuntimeError,
-            OSError,
-        ) as exc:
-            raise ValueError(f"Error loading WorldModelPuzzle model: {exc}") from exc
-
-    def save_model(self, metadata: dict | None = None):
-        if self.path is None:
-            raise ValueError("A model path is required to save parameters.")
-        metadata = {} if metadata is None else dict(metadata)
-        metadata.update(
-            data_path=self.data_path,
-            data_shape=self.data_shape,
-            latent_shape=self.latent_shape,
-            action_size=self.action_size,
+        resolved = resolve_world_model_checkpoint(self.path)
+        params, metadata = load_world_model_checkpoint(
+            resolved.path,
+            allow_legacy_pickle=resolved.allow_legacy_pickle,
         )
-        save_params_with_metadata(self.path, self.params, metadata)
+        if not resolved.allow_legacy_pickle:
+            self._validate_checkpoint_metadata(metadata)
+        self.metadata = metadata
+        self.provenance = resolved.provenance
+        aligned = align_params_dtype(params)
+        if aligned is None:
+            raise ValueError(
+                f"Failed to align parameter dtypes loaded from {self.path}."
+            )
+        try:
+            self.model.apply(aligned, jnp.zeros((1, *self.data_shape)))
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"Loaded parameters from '{self.path}' are incompatible with model architecture: {exc}"
+            ) from exc
+        return aligned
+
+    def save_model(
+        self,
+        metadata: dict | None = None,
+        *,
+        output_path: str | os.PathLike[str] | None = None,
+    ):
+        if self.aqt_cfg is not None or (
+            isinstance(self.params, Mapping) and "aqt" in self.params
+        ):
+            raise ValueError(
+                "Cannot save quantized/serving AQT world-model parameters; "
+                "save canonical float32 training parameters (aqt_cfg=None)."
+            )
+
+        if output_path is not None:
+            destination = Path(output_path).expanduser()
+        elif (
+            self.path is not None
+            and not self.path.startswith("hf://")
+            and is_explicit_local_checkpoint_path(self.path)
+        ):
+            destination = Path(self.path).expanduser()
+        else:
+            raise ValueError(
+                "Saving requires an explicit local output_path when the puzzle was loaded "
+                "from a remote URI or manifest key."
+            )
+
+        payload = self._structural_metadata()
+        payload["extra"] = {} if metadata is None else dict(metadata)
+        save_world_model_checkpoint(destination, self.params, payload)
 
     def data_init(self):
-        data_dir = Path(self.data_path)
-        inits_path = data_dir / "inits.npy"
-        targets_path = data_dir / "targets.npy"
-        if not (inits_path.exists() and targets_path.exists()):
-            if self._uses_custom_data_path:
+        if self._uses_custom_data_path:
+            if self.data_path is None:
+                raise ValueError("Custom data_path must not be None.")
+            data_dir = Path(self.data_path)
+            inits_path = data_dir / "inits.npy"
+            targets_path = data_dir / "targets.npy"
+            if not (inits_path.exists() and targets_path.exists()):
                 raise FileNotFoundError(
                     f"Missing world-model dataset files in custom data_path: {data_dir}"
                 )
-            download_world_model_dataset()
+        else:
+            source = self.data_path if self._is_remote_data_path else self.data_name
+            if source is None:
+                raise ValueError(
+                    "WorldModelPuzzle requires a dataset source (`data_name` or `data_path`)."
+                )
+            data_dir = download_world_model_dataset(source, split="inference")
+            inits_path = data_dir / "inits.npy"
+            targets_path = data_dir / "targets.npy"
             if not (inits_path.exists() and targets_path.exists()):
                 raise FileNotFoundError(
-                    f"World-model dataset '{self.data_name}' not found in {data_dir} "
-                    "after download."
+                    f"World-model dataset '{source}' is missing inits.npy or targets.npy in {data_dir}."
                 )
-        inits = jax.device_put(jnp.load(inits_path))
-        targets = jax.device_put(jnp.load(targets_path))
+        inits = jax.device_put(jnp.asarray(np.load(inits_path, allow_pickle=False)))
+        targets = jax.device_put(jnp.asarray(np.load(targets_path, allow_pickle=False)))
         if self.reverse_data:
             inits, targets = targets, inits
         self.inits = inits

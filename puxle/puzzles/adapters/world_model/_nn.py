@@ -1,29 +1,18 @@
-"""Flax architectures, AQT quantization helpers, and checkpoint I/O for world models."""
+"""Flax architectures and AQT quantization helpers for world models."""
 
 from __future__ import annotations
 
-import os
-import pickle
-import shutil
-import tempfile
-import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 from math import prod
-from pathlib import Path
 from typing import Any
 
 import flax.linen as nn
-import huggingface_hub
 import jax
 import jax.numpy as jnp
 from aqt.jax.v2 import config as aqt_config
 from aqt.jax.v2.flax import aqt_flax
-from huggingface_hub.errors import EntryNotFoundError
-
-from puxle.world_model import world_model_checkpoint_path
 
 DTYPE = jnp.bfloat16
 PARAM_DTYPE = jnp.float32
@@ -594,43 +583,6 @@ WORLD_MODEL_ARCHITECTURES: Mapping[str, WorldModelArchitectureSpec] = {
 }
 
 
-def save_params_with_metadata(path: str, params: Any, metadata: dict[str, Any]):
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(path, "wb") as file:
-        pickle.dump(
-            {
-                "params": params,
-                "metadata": metadata,
-                "timestamp": datetime.now().isoformat(),
-            },
-            file,
-        )
-
-
-def load_params_with_metadata(path: str):
-    try:
-        with open(path, "rb") as file:
-            loaded = pickle.load(file)
-        if isinstance(loaded, dict) and "metadata" in loaded:
-            return loaded.get("params"), loaded.get("metadata", {})
-        if isinstance(loaded, dict) and loaded:
-            return loaded, {}
-        warnings.warn(
-            f"Unrecognized or invalid old format for parameters in {path}.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    except (FileNotFoundError, pickle.PickleError, OSError, ValueError) as exc:
-        warnings.warn(
-            f"Failed to load parameters from {path}. Error: {exc}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    return None, {}
-
-
 def align_params_dtype(params, target_dtype=PARAM_DTYPE):
     def cast_leaf(value):
         if hasattr(value, "dtype") and jnp.issubdtype(value.dtype, jnp.floating):
@@ -638,47 +590,3 @@ def align_params_dtype(params, target_dtype=PARAM_DTYPE):
         return value
 
     return None if params is None else jax.tree_util.tree_map(cast_leaf, params)
-
-
-def resolve_model_path(filename: str | os.PathLike[str]) -> str:
-    candidate = Path(filename).expanduser()
-    if candidate.is_absolute() or len(candidate.parts) > 1:
-        return str(candidate)
-    return str(world_model_checkpoint_path(candidate))
-
-
-def is_model_downloaded(filename: str | os.PathLike[str]) -> bool:
-    return os.path.exists(resolve_model_path(filename))
-
-
-def download_model(filename: str | os.PathLike[str]) -> str:
-    last_error = None
-    destination = Path(resolve_model_path(filename))
-    remote_names = [destination.name]
-    if destination.suffix == ".pkl" and destination.stem.endswith("_v2"):
-        remote_names.append(f"{destination.stem[:-3]}{destination.suffix}")
-    for name in remote_names:
-        try:
-            downloaded = huggingface_hub.hf_hub_download(
-                repo_id="Tinker/JAxtar_models",
-                repo_type="model",
-                filename=f"world_models/{name}",
-            )
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=destination.parent,
-                prefix=f".{destination.name}.",
-                suffix=".tmp",
-            )
-            os.close(fd)
-            tmp_destination = Path(tmp_name)
-            try:
-                shutil.copy2(downloaded, tmp_destination)
-                os.replace(tmp_destination, destination)
-            except BaseException:
-                tmp_destination.unlink(missing_ok=True)
-                raise
-            return str(destination)
-        except EntryNotFoundError as exc:
-            last_error = exc
-    raise FileNotFoundError(f"Checkpoint not found: {filename}") from last_error

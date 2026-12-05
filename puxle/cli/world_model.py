@@ -12,7 +12,11 @@ import tyro
 from tqdm.auto import tqdm
 
 from puxle.puzzles import normalize_puzzle_name
-from puxle.world_model import world_model_data_path
+from puxle.world_model import (
+    download_world_model_dataset,
+    world_model_checkpoint_path,
+    world_model_data_path,
+)
 
 from ._puzzles import PuzzleName, create_puzzle, data_name_for_puzzle
 from ._world_model_render import render_states, save_transition_samples
@@ -43,6 +47,7 @@ class TrainOptions:
     model: str
     data_name: str | None = None
     data_dir: Path | None = None
+    output: Path | None = None
     epochs: int = 200
     mini_batch_size: int = 1_000
     optimizer: Literal["adam", "sgd"] = "adam"
@@ -134,9 +139,9 @@ def make_transition_dataset(options: DatasetOptionsArg) -> int:
     )
     save_transition_samples(
         output / "transition_samples.png",
-        np.load(output / "images.npy", mmap_mode="r"),
-        np.load(output / "next_images.npy", mmap_mode="r"),
-        np.load(output / "actions.npy", mmap_mode="r"),
+        np.load(output / "images.npy", mmap_mode="r", allow_pickle=False),
+        np.load(output / "next_images.npy", mmap_mode="r", allow_pickle=False),
+        np.load(output / "actions.npy", mmap_mode="r", allow_pickle=False),
         options.seed,
     )
     print(output)
@@ -191,12 +196,12 @@ def make_eval_trajectory(options: DatasetOptionsArg) -> int:
             puzzle, states, options.image_size, "Rendering evaluation states"
         ),
     )
-    images = np.load(output / "eval_traj_images.npy", mmap_mode="r")
+    images = np.load(output / "eval_traj_images.npy", mmap_mode="r", allow_pickle=False)
     save_transition_samples(
         output / "eval_transition_samples.png",
         images[:-1],
         images[1:],
-        np.load(output / "eval_actions.npy", mmap_mode="r"),
+        np.load(output / "eval_actions.npy", mmap_mode="r", allow_pickle=False),
         options.seed,
     )
     print(output)
@@ -228,7 +233,20 @@ def train(options: TrainOptionsArg) -> int:
 
     preset = _resolve_world_model_preset(options.model)
     data_name = options.data_name or str(preset["data_name"])
-    data_dir = options.data_dir or world_model_data_path(data_name) / "transition"
+    output_path = options.output or world_model_checkpoint_path(
+        f"{preset['path']}.safetensors"
+    )
+    if options.data_dir is not None:
+        data_dir = options.data_dir
+        dataset_root = (
+            options.data_dir.parent
+            if (options.data_dir.parent / "inits.npy").exists()
+            and (options.data_dir.parent / "targets.npy").exists()
+            else None
+        )
+    else:
+        dataset_root = download_world_model_dataset(data_name, split="train")
+        data_dir = dataset_root / "transition"
     with tqdm(
         (
             "images.npy",
@@ -244,7 +262,9 @@ def train(options: TrainOptionsArg) -> int:
         arrays = []
         for filename in progress:
             progress.set_postfix_str(filename)
-            arrays.append(np.load(data_dir / filename, mmap_mode="r"))
+            arrays.append(
+                np.load(data_dir / filename, mmap_mode="r", allow_pickle=False)
+            )
     datas, next_datas, actions, eval_states, eval_actions = arrays
     del arrays
 
@@ -257,12 +277,8 @@ def train(options: TrainOptionsArg) -> int:
             "init_params": options.reset,
             "aqt_cfg": None,
         }
-        if (
-            options.data_dir is not None
-            and (options.data_dir.parent / "inits.npy").exists()
-            and (options.data_dir.parent / "targets.npy").exists()
-        ):
-            model_overrides["data_path"] = str(options.data_dir.parent)
+        if dataset_root is not None:
+            model_overrides["data_path"] = str(dataset_root)
         world_model = WorldModelPuzzle(**(dict(preset) | model_overrides))
         if options.reset:
             world_model.params = world_model.get_new_params(options.seed)
@@ -393,13 +409,13 @@ def train(options: TrainOptionsArg) -> int:
             if options.save_every > 0 and (epoch + 1) % options.save_every == 0:
                 epoch_progress.set_postfix(phase="saving checkpoint", **losses)
                 world_model.params = params
-                world_model.save_model()
+                world_model.save_model(output_path=output_path)
             epoch_progress.set_postfix(phase="complete", **losses)
             epoch_progress.update()
 
         world_model.params = params
         epoch_progress.set_postfix(phase="saving checkpoint", **losses)
-        world_model.save_model()
+        world_model.save_model(output_path=output_path)
 
-    print(world_model.path)
+    print(output_path)
     return 0
