@@ -481,11 +481,12 @@ class Puzzle(ABC):
         next_state, cost = self._apply(solve_config, state, jnp.asarray(action))
         cost = jnp.asarray(cost, dtype=jnp.float32)
         valid = jnp.logical_and(filled, jnp.isfinite(cost))
-        return jax.lax.cond(
-            valid,
-            lambda: (next_state, cost),
-            lambda: (state, jnp.asarray(jnp.inf, dtype=jnp.float32)),
+        next_state = jax.tree.map(
+            lambda candidate, original: jax.lax.select(valid, candidate, original),
+            next_state,
+            state,
         )
+        return next_state, jax.lax.select(valid, cost, jnp.float32(jnp.inf))
 
     def _apply(
         self,
