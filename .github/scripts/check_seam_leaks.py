@@ -31,7 +31,6 @@ EXCLUDED_PARTS = {
     "__pycache__",
     ".pytest_cache",
     ".ruff_cache",
-    ".mypy_cache",
     ".venv",
     ".git",
     "build",

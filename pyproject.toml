@@ -62,10 +62,10 @@ include-package-data = true
 [dependency-groups]
 dev = [
     "pre-commit>=3.0.0",
-    "pyrefly==1.4.0",
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "ruff>=0.15.0",
+    "ty==1.2.0",
 ]
 
 [tool.setuptools.packages.find]
