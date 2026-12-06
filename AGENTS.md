@@ -11,6 +11,9 @@ Review findings are subject to the test ownership rules below.
 
 Before changing a call across repositories, including a helper built from existing
 public calls, identify the owner of the invariant and inspect its public API.
+Before brainstorming, planning, or changing world-model training defaults or puzzle
+contracts, inspect recent open and closed PRs (`gh pr list --state all --search "<topic>"`)
+alongside `git log` so validated recipes or rejected experiment defaults are respected.
 Run `python .github/scripts/check_seam_leaks.py` in the affected checkout before
 benchmarking or submitting the change. Before sign-off, apply the
 [ownership review](CODING_STANDARDS.md#cross-repository-ownership) to the final diff.

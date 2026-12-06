@@ -94,9 +94,12 @@ markers = [
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+select = ["E", "F", "I", "TID251"]
 ignore = ["E501"]
 per-file-ignores = { "__init__.py" = ["F401"] }
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"optax.tree_utils".msg = "Use optax.tree instead of deprecated optax.tree_utils."
 
 [tool.ruff.lint.isort]
 known-first-party = ["puxle"]

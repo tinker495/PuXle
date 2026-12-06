@@ -70,6 +70,7 @@ def _dataset_context(options: DatasetOptions):
         desc=f"Initializing {options.puzzle}",
         unit="puzzle",
         dynamic_ncols=True,
+        disable=None,
     ) as progress:
         puzzle = create_puzzle(options.puzzle, options.puzzle_args)
         progress.update()
@@ -86,6 +87,7 @@ def _save_array(path: Path, array: np.ndarray) -> None:
         unit="B",
         unit_scale=True,
         dynamic_ncols=True,
+        disable=None,
     ) as progress:
         np.save(path, array)
         progress.update(array.nbytes)
@@ -106,6 +108,7 @@ def make_transition_dataset(options: DatasetOptionsArg) -> int:
         desc="Generating transitions",
         unit="transition",
         dynamic_ncols=True,
+        disable=None,
     ) as progress:
         progress.set_postfix(
             shuffle=options.shuffle_length,
@@ -176,6 +179,7 @@ def make_eval_trajectory(options: DatasetOptionsArg) -> int:
         desc="Generating evaluation trajectory",
         unit="move",
         dynamic_ncols=True,
+        disable=None,
     ) as progress:
         progress.set_postfix_str("compiling/executing trajectory")
         states, actions = jax.block_until_ready(
@@ -240,6 +244,7 @@ def train(options: TrainOptionsArg) -> int:
         desc="Loading dataset",
         unit="file",
         dynamic_ncols=True,
+        disable=None,
     ) as progress:
         arrays = []
         for filename in progress:
@@ -249,7 +254,11 @@ def train(options: TrainOptionsArg) -> int:
     del arrays
 
     with tqdm(
-        total=1, desc="Initializing model", unit="model", dynamic_ncols=True
+        total=1,
+        desc="Initializing model",
+        unit="model",
+        dynamic_ncols=True,
+        disable=None,
     ) as progress:
         progress.set_postfix(model=options.model, seed=options.seed)
         model_overrides: dict[str, object] = {
@@ -275,6 +284,7 @@ def train(options: TrainOptionsArg) -> int:
             desc=f"Transferring training data to {jax.default_backend()}",
             unit="array",
             dynamic_ncols=True,
+            disable=None,
         )
     ]
     model = world_model.model
@@ -329,6 +339,7 @@ def train(options: TrainOptionsArg) -> int:
             desc="Training epochs",
             unit="epoch",
             dynamic_ncols=True,
+            disable=None,
         ) as epoch_progress,
         tqdm(
             total=math.ceil(len(actions) / options.mini_batch_size),
@@ -337,6 +348,7 @@ def train(options: TrainOptionsArg) -> int:
             position=1,
             leave=False,
             dynamic_ncols=True,
+            disable=None,
         ) as batch_progress,
     ):
 
