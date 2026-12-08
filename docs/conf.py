@@ -15,7 +15,7 @@ DOCS_DIR = os.path.dirname(__file__)
 project = "PuXle"
 copyright = "2024, tinker495"
 author = "tinker495"
-release = "0.2.0"
+release = "0.2.1"
 
 # -- General configuration ---------------------------------------------------
 extensions = [

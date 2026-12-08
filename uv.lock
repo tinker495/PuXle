@@ -2997,7 +2997,7 @@ wheels = [
 
 [[package]]
 name = "puxle"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "aqtp" },
@@ -3876,8 +3876,8 @@ wheels = [
 
 [[package]]
 name = "xtructure"
-version = "0.1.4"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#d0b2907aad82290f817dafc5120b5c5de409a909" }
+version = "0.1.5"
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#1048571185c44cd567148bedc6ffe49f802d621e" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },
