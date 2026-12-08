@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "puxle"
-version = "0.2.0"
+version = "0.2.1"
 description = "Parallelized puzzle and planning environments built on JAX."
 readme = "README.md"
 license = { file = "LICENSE" }

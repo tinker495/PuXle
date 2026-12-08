@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from puxle._lazy_imports import lazy_dir, load_lazy_export
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "Puzzle",
