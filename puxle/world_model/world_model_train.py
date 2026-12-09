@@ -1,11 +1,181 @@
 import math
-from typing import Any, Callable
+from collections.abc import Mapping
+from typing import Any, Callable, Literal
 
 import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+
+WorldModelOptimizerName = Literal["adamw", "nadamw", "muon", "ademamix", "adam", "sgd"]
+WorldModelLRScheduleName = Literal["warmup_cosine", "cosine", "constant"]
+
+_MIN_MUON_DIM = 4
+
+
+def _partition_batch_stats(params: Any) -> Any:
+    def _label(path: tuple[Any, ...], _leaf: Any) -> str:
+        if (
+            path
+            and isinstance(path[0], jax.tree_util.DictKey)
+            and path[0].key == "batch_stats"
+        ):
+            return "frozen"
+        return "train"
+
+    return jax.tree_util.tree_map_with_path(_label, params)
+
+
+def _decay_weight_mask(params: Any) -> Any:
+    return jax.tree.map(lambda leaf: leaf.ndim >= 2, params)
+
+
+def _muon_leaf_dimension_numbers(
+    leaf: Any,
+) -> optax.contrib.MuonDimensionNumbers | None:
+    if leaf.ndim == 2 and min(leaf.shape) >= _MIN_MUON_DIM:
+        return optax.contrib.MuonDimensionNumbers(reduction_axis=0, output_axis=1)
+    if (
+        leaf.ndim == 4
+        and math.prod(leaf.shape[:3]) >= _MIN_MUON_DIM
+        and leaf.shape[3] >= _MIN_MUON_DIM
+    ):
+        return optax.contrib.MuonDimensionNumbers(
+            reduction_axis=(0, 1, 2), output_axis=3
+        )
+    return None
+
+
+def _muon_partition_labels(params: Any) -> Any:
+    return jax.tree.map(
+        lambda leaf: (
+            "muon" if _muon_leaf_dimension_numbers(leaf) is not None else "adam"
+        ),
+        params,
+    )
+
+
+def _muon_dimension_numbers(params: Any) -> Any:
+    return jax.tree.map(_muon_leaf_dimension_numbers, params)
+
+
+def build_world_model_optimizer(
+    *,
+    optimizer_name: WorldModelOptimizerName = "adamw",
+    learning_rate: float = 3e-3,
+    total_steps: int,
+    lr_schedule: WorldModelLRScheduleName = "warmup_cosine",
+    weight_decay: float = 1e-5,
+    warmup_ratio: float = 0.02,
+    min_lr_ratio: float = 0.01,
+    max_consecutive_nonfinite: int = 10,
+) -> optax.GradientTransformation:
+    """Build a world-model optimizer with ``batch_stats`` isolation and NaN guarding."""
+    if total_steps <= 0:
+        raise ValueError("total_steps must be positive")
+    if learning_rate <= 0.0:
+        raise ValueError("learning_rate must be positive")
+    if weight_decay < 0.0:
+        raise ValueError("weight_decay must be non-negative")
+    if not (0.0 <= warmup_ratio < 1.0):
+        raise ValueError("warmup_ratio must be in [0, 1)")
+    if not (0.0 <= min_lr_ratio <= 1.0):
+        raise ValueError("min_lr_ratio must be in [0, 1]")
+    if max_consecutive_nonfinite <= 0:
+        raise ValueError("max_consecutive_nonfinite must be positive")
+
+    schedule: optax.ScalarOrSchedule
+    if lr_schedule == "constant":
+        schedule = learning_rate
+    elif lr_schedule == "cosine":
+        schedule = optax.cosine_decay_schedule(
+            init_value=learning_rate,
+            decay_steps=total_steps,
+        )
+    elif lr_schedule == "warmup_cosine":
+        warmup_steps = int(total_steps * warmup_ratio)
+        if warmup_steps <= 0 or total_steps <= 1:
+            schedule = optax.cosine_decay_schedule(
+                init_value=learning_rate,
+                decay_steps=total_steps,
+                alpha=min_lr_ratio,
+            )
+        else:
+            warmup_steps = min(warmup_steps, total_steps - 1)
+            schedule = optax.schedules.warmup_cosine_decay_schedule(
+                init_value=learning_rate * 1e-3,
+                peak_value=learning_rate,
+                warmup_steps=warmup_steps,
+                decay_steps=total_steps,
+                end_value=learning_rate * min_lr_ratio,
+            )
+    else:
+        raise ValueError(f"Unsupported lr_schedule: {lr_schedule!r}")
+
+    if optimizer_name == "adamw":
+        trainable_tx: optax.GradientTransformation = optax.adamw(
+            learning_rate=schedule,
+            weight_decay=weight_decay,
+            mask=_decay_weight_mask,
+        )
+    elif optimizer_name == "nadamw":
+        trainable_tx = optax.nadamw(
+            learning_rate=schedule,
+            weight_decay=weight_decay,
+            mask=_decay_weight_mask,
+        )
+    elif optimizer_name == "muon":
+        # Partition Muon hidden kernels from small/1D heads so AdamW keeps a weight-decay mask
+        # (optax.contrib.muon's built-in Adam branch applies adam_weight_decay unmasked).
+        trainable_tx = optax.partition(
+            {
+                "muon": optax.contrib.muon(
+                    learning_rate=schedule,
+                    ns_coeffs="standard",
+                    ns_steps=4,
+                    preconditioning="aol",
+                    weight_decay=weight_decay,
+                    consistent_rms=0.2,
+                    muon_weight_dimension_numbers=_muon_dimension_numbers,
+                ),
+                "adam": optax.nadamw(
+                    learning_rate=schedule,
+                    weight_decay=weight_decay,
+                    mask=_decay_weight_mask,
+                ),
+            },
+            _muon_partition_labels,
+        )
+    elif optimizer_name == "ademamix":
+        trainable_tx = optax.contrib.ademamix(
+            learning_rate=schedule,
+            weight_decay=weight_decay,
+            mask=_decay_weight_mask,
+        )
+    elif optimizer_name == "adam":
+        trainable_tx = optax.adam(learning_rate=schedule)
+    elif optimizer_name == "sgd":
+        trainable_tx = optax.sgd(learning_rate=schedule)
+    else:
+        raise ValueError(f"Unsupported optimizer_name: {optimizer_name!r}")
+
+    # Isolate BatchNorm running statistics from optimizer state and weight decay while keeping
+    # the outer {'params', 'batch_stats'} PyTree contract expected by callers.
+    partitioned = optax.partition(
+        {"train": trainable_tx, "frozen": optax.set_to_zero()},
+        _partition_batch_stats,
+    )
+    return optax.apply_if_finite(
+        partitioned, max_consecutive_errors=max_consecutive_nonfinite
+    )
+
+
+def get_skipped_nonfinite_steps(opt_state: optax.OptState) -> jax.Array:
+    """Return total updates skipped by ``optax.apply_if_finite`` (0 if unguarded)."""
+    if isinstance(opt_state, optax.ApplyIfFiniteState):
+        return jnp.asarray(opt_state.total_notfinite)
+    return jnp.zeros((), dtype=jnp.int32)
 
 
 def round_through_gradient(x):
@@ -113,9 +283,42 @@ def world_model_train_builder(
                 actions[indices],
                 loss_weight,
             )
-            loss, (params, ae_loss, wm_loss, accuracy) = metrics
+            loss, (new_params, ae_loss, wm_loss, accuracy) = metrics
             updates, opt_state = optimizer.update(grads, opt_state, params=params)
-            params = optax.apply_updates(params, updates)
+            updated_params = optax.apply_updates(params, updates)
+            if "batch_stats" in new_params:
+                if not isinstance(updated_params, Mapping):
+                    raise TypeError(
+                        f"Expected parameter mapping from apply_updates, got {type(updated_params).__name__}"
+                    )
+                # Never let optimizer weight decay mutate BatchNorm running stats, and
+                # preserve prior stats when a non-finite batch is skipped.
+                stats_leaves = jax.tree.leaves(new_params["batch_stats"])
+                stats_finite = (
+                    jnp.all(
+                        jnp.stack(
+                            [jnp.all(jnp.isfinite(leaf)) for leaf in stats_leaves]
+                        )
+                    )
+                    if stats_leaves
+                    else jnp.array(True)
+                )
+                step_applied = (
+                    jnp.asarray(opt_state.last_finite)
+                    if isinstance(opt_state, optax.ApplyIfFiniteState)
+                    else jnp.array(True)
+                )
+                keep_fresh = jnp.isfinite(loss) & stats_finite & step_applied
+                next_batch_stats = jax.tree.map(
+                    lambda fresh, prev: jnp.where(keep_fresh, fresh, prev),
+                    new_params["batch_stats"],
+                    params["batch_stats"],
+                )
+                updated_params = {
+                    "params": updated_params["params"],
+                    "batch_stats": next_batch_stats,
+                }
+            params = updated_params
             metrics = jnp.stack((loss, ae_loss, wm_loss, accuracy))
             return (params, opt_state, metric_sums + metrics), metrics
 
