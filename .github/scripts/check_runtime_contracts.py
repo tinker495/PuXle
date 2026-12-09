@@ -7,8 +7,10 @@ import argparse
 import ast
 import contextlib
 import importlib
+import importlib.resources
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -16,6 +18,12 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+
+FORBIDDEN_LEGACY_REPOS: tuple[str, ...] = (
+    "Tinker/JAxtar_models",
+    "Tinker/puzzle_world_model_ds",
+)
+_REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 
 SOURCE_ROOTS: tuple[str, ...] = ("puxle",)
 EXPECTED_GIT_DEPS: dict[str, str] = {
@@ -470,10 +478,68 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
             errors.extend(_invoke_cli_help(script_name, target, ("--help",)))
         for target, argv_tail in EXTRA_CLI_HELP_INVOCATIONS:
             errors.extend(_invoke_cli_help("puxle", target, argv_tail))
+
+        errors.extend(check_world_model_manifest_contracts(root, source_files))
     finally:
         if inserted and root_str in sys.path:
             sys.path.remove(root_str)
 
+    return errors
+
+
+def check_world_model_manifest_contracts(
+    root: Path, source_files: list[Path] | None = None
+) -> list[str]:
+    errors: list[str] = []
+    try:
+        manifest_text = (
+            importlib.resources.files("puxle.data")
+            .joinpath("world_model", "manifest.json")
+            .read_text(encoding="utf-8")
+        )
+        raw_manifest = json.loads(manifest_text)
+    except Exception as exc:
+        errors.append(
+            f"Failed to read packaged world_model/manifest.json via importlib.resources: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        raw_manifest = None
+
+    if isinstance(raw_manifest, dict):
+        if raw_manifest.get("schema_version") != 1:
+            errors.append(
+                f"world_model/manifest.json schema_version must be 1, got {raw_manifest.get('schema_version')!r}."
+            )
+        if ".pkl" in manifest_text:
+            errors.append(
+                "world_model/manifest.json must not reference any '.pkl' files."
+            )
+        for section in ("models", "datasets"):
+            entries = raw_manifest.get(section, {})
+            if isinstance(entries, dict):
+                for key, entry in entries.items():
+                    rev = entry.get("revision") if isinstance(entry, dict) else None
+                    if not isinstance(rev, str) or not _REVISION_RE.match(rev):
+                        errors.append(
+                            f"world_model/manifest.json {section}.{key}.revision must be 40-char hex."
+                        )
+
+    try:
+        wm_mod = importlib.import_module("puxle.world_model")
+        wm_mod.load_world_model_manifest()
+    except Exception as exc:
+        errors.append(
+            f"puxle.world_model.load_world_model_manifest() failed: {type(exc).__name__}: {exc}"
+        )
+
+    for py_path in source_files or _iter_source_py_files(root):
+        text = py_path.read_text(encoding="utf-8")
+        rel_posix = py_path.relative_to(root).as_posix()
+        for legacy_repo in FORBIDDEN_LEGACY_REPOS:
+            if legacy_repo in text:
+                errors.append(
+                    f"{rel_posix} still references legacy hardcoded HF repo '{legacy_repo}'."
+                )
     return errors
 
 
