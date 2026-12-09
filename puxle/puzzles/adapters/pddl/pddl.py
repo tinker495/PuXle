@@ -226,12 +226,8 @@ class PDDL(Puzzle):
         add = context.add_mask[action]
         dele = context.del_mask[action]
 
-        # Check applicability
-        # Positive preconditions: (~pre | s)
-        # Negative preconditions: (~pre_neg | ~s)
-        applicable = jnp.all(jnp.logical_or(~pre, s)) & jnp.all(
-            jnp.logical_or(~pre_neg, ~s)
-        )
+        # A true atom can violate only a negative requirement, a false atom only a positive one.
+        applicable = ~jnp.any(jnp.where(s, pre_neg, pre))
 
         # Compute next state: (s & ~del) | add
         s_next = jnp.logical_or(jnp.logical_and(s, ~dele), add)
