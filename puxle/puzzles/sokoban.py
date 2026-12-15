@@ -235,6 +235,38 @@ class Sokoban(Puzzle):
 
         return parser
 
+    @staticmethod
+    def _moved_board(
+        board: jax.Array,
+        player: jax.Array,
+        destination: jax.Array,
+        box_cell: jax.Array,
+        move_box: jax.Array,
+        *,
+        origin_value: int | jax.Array = Object.EMPTY.value,
+        box_value: int = Object.BOX.value,
+    ) -> jax.Array:
+        """Apply a move or a column of moves to the same packed board."""
+        bytes_ = jnp.arange(board.size)
+        if destination.ndim == 2:
+            board = board[None, :]
+            bytes_ = bytes_[None, :]
+        clear = jnp.zeros_like(board)
+        values = jnp.zeros_like(board)
+        # Several moving cells can share a byte, so combine their masks before writing.
+        for cell, value, enabled in (
+            (player, origin_value, True),
+            (destination, Sokoban.Object.PLAYER.value, True),
+            (box_cell, box_value, move_box),
+        ):
+            shift = (2 * (cell % 4)).astype(jnp.uint8)
+            affected = enabled & (bytes_ == cell // 4)
+            clear |= jnp.where(affected, jnp.uint8(3) << shift, jnp.uint8(0))
+            values |= jnp.where(
+                affected, jnp.asarray(value, dtype=jnp.uint8) << shift, jnp.uint8(0)
+            )
+        return (board & ~clear) | values
+
     def _apply(
         self,
         solve_config: Puzzle.SolveConfig,
@@ -253,21 +285,8 @@ class Sokoban(Puzzle):
         push_valid &= board[pushed] == Sokoban.Object.EMPTY.value
         valid = (position >= 0).all() & (position < self.size).all()
         valid &= (board[target] == Sokoban.Object.EMPTY.value) | (box & push_valid)
-        bytes_ = jnp.arange(state.board.size)
-        clear = jnp.zeros_like(state.board)
-        values = jnp.zeros_like(state.board)
-        for cell, value, enabled in (
-            (player, Sokoban.Object.EMPTY.value, True),
-            (target, Sokoban.Object.PLAYER.value, True),
-            (pushed, Sokoban.Object.BOX.value, box),
-        ):
-            shift = (2 * (cell % 4)).astype(jnp.uint8)
-            affected = enabled & (bytes_ == cell // 4)
-            clear |= jnp.where(affected, jnp.uint8(3) << shift, jnp.uint8(0))
-            values |= jnp.where(affected, jnp.uint8(value) << shift, jnp.uint8(0))
-        return self.State(board=(state.board & ~clear) | values), jnp.where(
-            valid, 1.0, jnp.inf
-        )
+        moved = self._moved_board(state.board, player, target, pushed, box)
+        return self.State(board=moved), jnp.where(valid, 1.0, jnp.inf)
 
     def _get_neighbours(
         self, solve_config: Puzzle.SolveConfig, state: "Sokoban.State"
@@ -286,21 +305,10 @@ class Sokoban(Puzzle):
         push_valid &= board[pushed] == Sokoban.Object.EMPTY.value
         valid = (positions >= 0).all(axis=1) & (positions < self.size).all(axis=1)
         valid &= (board[targets] == Sokoban.Object.EMPTY.value) | (boxes & push_valid)
-        bytes_ = jnp.arange(state.board.size)[None, :]
-        clear = jnp.zeros((self.action_size, state.board.size), dtype=jnp.uint8)
-        values = jnp.zeros_like(clear)
-        for cells, value, enabled in (
-            (player, Sokoban.Object.EMPTY.value, True),
-            (targets[:, None], Sokoban.Object.PLAYER.value, True),
-            (pushed[:, None], Sokoban.Object.BOX.value, boxes[:, None]),
-        ):
-            shifts = (2 * (cells % 4)).astype(jnp.uint8)
-            affected = enabled & (bytes_ == cells // 4)
-            clear |= jnp.where(affected, jnp.uint8(3) << shifts, jnp.uint8(0))
-            values |= jnp.where(affected, jnp.uint8(value) << shifts, jnp.uint8(0))
-        return self.State(board=(state.board[None, :] & ~clear) | values), jnp.where(
-            valid, 1.0, jnp.inf
+        boards = self._moved_board(
+            state.board, player, targets[:, None], pushed[:, None], boxes[:, None]
         )
+        return self.State(board=boards), jnp.where(valid, 1.0, jnp.inf)
 
     def _get_visualize_format(self):
         size = self.size
@@ -526,27 +534,17 @@ class Sokoban(Puzzle):
         valid &= board[previous_cells] == Sokoban.Object.EMPTY.value
         pull = (fronts >= 0).all(axis=1) & (fronts < self.size).all(axis=1)
         pull &= board[front_cells] == Sokoban.Object.BOX.value
-        bytes_ = jnp.arange(state.board.size)[None, :]
-        clear = jnp.zeros((self.action_size, state.board.size), dtype=jnp.uint8)
-        values = jnp.zeros_like(clear)
-        for cells, value, enabled in (
-            (
-                player,
-                jnp.where(pull, Sokoban.Object.BOX.value, Sokoban.Object.EMPTY.value)[
-                    :, None
-                ],
-                True,
-            ),
-            (previous_cells[:, None], Sokoban.Object.PLAYER.value, True),
-            (front_cells[:, None], Sokoban.Object.EMPTY.value, pull[:, None]),
-        ):
-            shifts = (2 * (cells % 4)).astype(jnp.uint8)
-            affected = enabled & (bytes_ == cells // 4)
-            clear |= jnp.where(affected, jnp.uint8(3) << shifts, jnp.uint8(0))
-            values |= jnp.where(
-                affected, jnp.asarray(value, dtype=jnp.uint8) << shifts, jnp.uint8(0)
-            )
-        boards = (state.board[None, :] & ~clear) | values
+        boards = self._moved_board(
+            state.board,
+            player,
+            previous_cells[:, None],
+            front_cells[:, None],
+            pull[:, None],
+            origin_value=jnp.where(
+                pull, Sokoban.Object.BOX.value, Sokoban.Object.EMPTY.value
+            )[:, None],
+            box_value=Sokoban.Object.EMPTY.value,
+        )
         states = self.State(
             board=jnp.where(valid[:, None], boards, state.board[None, :])
         )
