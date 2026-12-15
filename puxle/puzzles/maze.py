@@ -41,9 +41,20 @@ class Maze(Puzzle):
 
         class InstanceContext(Xtructurable):
             Maze: Annotated[
-                chex.Array,
+                jax.Array | np.ndarray,
                 FieldDescriptor.packed_tensor(shape=(size * size,), packed_bits=1),
             ]
+
+            def cost_to_enter(self, row: jax.Array, col: jax.Array) -> jax.Array:
+                """Return 1 for open cells and infinity for walls or out-of-bounds cells."""
+                # Large uint16 grids can exceed the signed 32-bit flat-index range.
+                index_dtype = jnp.uint32 if size**2 > 2**31 else jnp.int32
+                cell = row.astype(index_dtype) * size + col.astype(index_dtype)
+                wall = (
+                    self.Maze[cell // 8] >> (cell % 8).astype(jnp.uint8)
+                ) & jnp.uint8(1)
+                inside = (row >= 0) & (row < size) & (col >= 0) & (col < size)
+                return jnp.where(inside & (wall == 0), 1.0, jnp.inf)
 
         return InstanceContext
 
@@ -285,33 +296,17 @@ class Maze(Puzzle):
         # Bounds must be checked before narrowing to the stored coordinate dtype.
         new_pos = state.pos.astype(jnp.int32) + moves[action]
         row, col = new_pos
-        # Large uint16 grids can exceed the signed 32-bit flat-index range.
-        index_dtype = jnp.uint32 if self.size**2 > 2**31 else jnp.int32
-        cell = row.astype(index_dtype) * self.size + col.astype(index_dtype)
-        wall = (
-            solve_config.InstanceContext.Maze[cell // 8] >> (cell % 8).astype(jnp.uint8)
-        ) & jnp.uint8(1)
-        valid_move = (row >= 0) & (row < self.size) & (col >= 0) & (col < self.size)
-        return self.State(pos=new_pos.astype(state.pos.dtype)), jnp.where(
-            valid_move & (wall == 0), 1.0, jnp.inf
-        )
+        cost = solve_config.InstanceContext.cost_to_enter(row, col)
+        return self.State(pos=new_pos.astype(state.pos.dtype)), cost
 
     def _get_neighbours(
         self, solve_config: "Maze.SolveConfig", state: "Maze.State"
     ) -> tuple["Maze.State", jax.Array]:
         rows = state.pos[0].astype(jnp.int32) + jnp.array([0, 0, -1, 1])
         cols = state.pos[1].astype(jnp.int32) + jnp.array([-1, 1, 0, 0])
-        index_dtype = jnp.uint32 if self.size**2 > 2**31 else jnp.int32
-        cells = rows.astype(index_dtype) * self.size + cols.astype(index_dtype)
-        walls = (
-            solve_config.InstanceContext.Maze[cells // 8]
-            >> (cells % 8).astype(jnp.uint8)
-        ) & jnp.uint8(1)
-        valid = (rows >= 0) & (rows < self.size) & (cols >= 0) & (cols < self.size)
+        costs = solve_config.InstanceContext.cost_to_enter(rows, cols)
         positions = jnp.stack((rows, cols), axis=1)
-        return self.State(pos=positions.astype(state.pos.dtype)), jnp.where(
-            valid & (walls == 0), 1.0, jnp.inf
-        )
+        return self.State(pos=positions.astype(state.pos.dtype)), costs
 
     @property
     def fixed_target(self) -> bool:
