@@ -184,8 +184,21 @@ def _build_symmetry_maps_24() -> tuple[jnp.ndarray, jnp.ndarray]:
 _SYM_PERM24, _SYM_K24 = _build_symmetry_maps_24()
 
 
-# (rolled_faces, rotate_axis_for_rolled_faces)
-# 0: x-axis(left), 1: y-axis(up), 2: z-axis(front)
+_NUM_AXES = 3
+_NUM_DIRECTIONS = 2
+_ACTIONS_PER_SLICE = _NUM_AXES * _NUM_DIRECTIONS
+
+
+def _action_coordinates(
+    action: int | jax.Array,
+) -> tuple[int | jax.Array, int | jax.Array, int | jax.Array]:
+    """Decode axis, index_grid position and direction for host and traced actions.
+
+    Direction varies fastest so each turn and its inverse stay adjacent.
+    The grid skips the center slice on odd cubes under QTM.
+    """
+    axis = (action // _NUM_DIRECTIONS) % _NUM_AXES
+    return axis, action // _ACTIONS_PER_SLICE, action % _NUM_DIRECTIONS
 
 
 class RubiksCube(Puzzle):
@@ -277,7 +290,7 @@ class RubiksCube(Puzzle):
         else:
             indices = [i for i in range(size) if i != center_index]
         self.index_grid = jnp.asarray(indices, dtype=jnp.uint8)
-        self.action_size = 3 * len(self.index_grid) * 2
+        self.action_size = len(self.index_grid) * _ACTIONS_PER_SLICE
         super().__init__(**kwargs)
         self._action_permutations = self._build_action_permutations()
 
@@ -449,54 +462,30 @@ class RubiksCube(Puzzle):
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:
-        """
-        Defines the inverse action mapping for Rubik's Cube.
-        A rotation in one direction (e.g., clockwise) is inverted by a rotation
-        in the opposite direction (counter-clockwise) on the same axis and slice.
-
-        Actions are generated from a meshgrid of (axis, index, clockwise), with
-        clockwise being the fastest-changing dimension. This means actions are
-        interleaved as [cw, ccw, cw, ccw, ...]. The inverse of action `2k` (cw)
-        is `2k+1` (ccw), and vice versa.
-        """
-        num_actions = 3 * len(self.index_grid) * 2
-        actions = jnp.arange(num_actions)
-
-        # Reshape to pair up cw/ccw actions, flip them, and flatten back
-        inv_map = jnp.reshape(actions, (-1, 2))
-        inv_map = jnp.flip(inv_map, axis=1)
-        inv_map = jnp.reshape(inv_map, (-1,))
-
-        return inv_map
+        """Swap each pair of opposite turns about the same axis and slice."""
+        pairs = jnp.arange(self.action_size).reshape(-1, _NUM_DIRECTIONS)
+        return jnp.flip(pairs, axis=1).reshape(-1)
 
     def action_to_string(self, action: int) -> str:
         """
         This function should return a string representation of the action.
         Actions are encoded as (axis, index, clockwise) where:
         - axis: 0=x-axis, 1=y-axis, 2=z-axis
-        - index: slice index (0 or 2 for 3x3 cube)
+        - index: slice index (0 or 2 for a 3x3 cube under QTM)
         - clockwise: 0=counterclockwise, 1=clockwise
 
         For cubes larger than 3x3x3, internal slice rotations are named
         with layer numbers (e.g., L2, R2 for 4x4x4 cube).
         """
-        # Decode action into components. The meshgrid in `get_neighbours` yields
-        # actions ordered as:
-        #   counterclockwise/clockwise (fastest) × axis (next) × slice index (slowest).
-        num_axes = 3
-        num_indices = len(self.index_grid)
-        action_limit = num_axes * num_indices * 2
-        if action < 0 or action >= action_limit:
+        if action < 0 or action >= self.action_size:
             raise ValueError(
-                f"Action {action} is out of bounds for action space size {action_limit}."
+                f"Action {action} is out of bounds for action space size {self.action_size}."
             )
 
-        clockwise = bool(action % 2)
-        axis = int((action // 2) % num_axes)
-        index_idx = int(action // (2 * num_axes))
-
-        # Map (axis, index) to face using the same logic as _rotate method
-        actual_index = int(self.index_grid[index_idx])
+        axis_id, slice_id, direction = _action_coordinates(action)
+        clockwise = bool(direction)
+        axis = int(axis_id)
+        actual_index = int(self.index_grid[int(slice_id)])
 
         is_center_slice = (
             self.metric == "UQTM"
@@ -509,39 +498,17 @@ class RubiksCube(Puzzle):
                 face_str = center_labels[axis]
             except KeyError as exc:
                 raise ValueError(f"Invalid center rotation (axis={axis})") from exc
-        elif self.size <= 3:
-            edge_labels = {
-                (0, 0): "L",
-                (0, self.size - 1): "R",
-                (1, 0): "D",
-                (1, self.size - 1): "U",
-                (2, 0): "F",
-                (2, self.size - 1): "B",
-            }
-            try:
-                face_str = edge_labels[(axis, actual_index)]
-            except KeyError as exc:
+        else:
+            if self.size <= 3 and actual_index not in (0, self.size - 1):
                 raise ValueError(
                     f"Invalid edge rotation (axis={axis}, index={actual_index})"
-                ) from exc
-        else:
-            # For cubes larger than 3x3x3, use layer-based naming
-            # Define face name pairs for each axis: (negative_direction, positive_direction)
-            face_pairs = [("L", "R"), ("D", "U"), ("F", "B")]
-            negative_face, positive_face = face_pairs[axis]
-
-            # Determine which face this slice is closer to and calculate layer number
-            mid_point = (self.size - 1) / 2
-            if actual_index < mid_point:
-                # Closer to negative direction face (L, D, F)
-                face_name = negative_face
-                layer_num = actual_index + 1
-            else:
-                # Closer to positive direction face (R, U, B)
-                face_name = positive_face
-                layer_num = self.size - actual_index
-
-            # For layer 1, don't include the number
+                )
+            # Count layers from the nearer face, omitting the outer layer number.
+            negative, positive = (("L", "R"), ("D", "U"), ("F", "B"))[axis]
+            from_negative = actual_index + 1
+            from_positive = self.size - actual_index
+            face_name = negative if from_negative < from_positive else positive
+            layer_num = min(from_negative, from_positive)
             face_str = face_name if layer_num == 1 else f"{face_name}{layer_num}"
 
         if face_str in {"U", "R", "F"}:
@@ -573,9 +540,8 @@ class RubiksCube(Puzzle):
         actions = jnp.arange(self.action_size, dtype=jnp.int32)
 
         def rotate(action: jax.Array) -> jax.Array:
-            axis = (action // 2) % 3
-            index = self.index_grid[action // 6]
-            clockwise = action % 2
+            axis, slice_id, clockwise = _action_coordinates(action)
+            index = self.index_grid[slice_id]
             return self._rotate_faces(identity, axis, index, clockwise).reshape(-1)
 
         return jax.jit(jax.vmap(rotate))(actions)
