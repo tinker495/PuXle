@@ -137,6 +137,9 @@ class TSP(Puzzle):
             GoalSpec=self.GoalSpec(),
         )
 
+    def _all_visited(self, mask: jax.Array) -> jax.Array:
+        return jnp.all(mask[:-1] == 255) & (mask[-1] == (1 << (self.size % 8 or 8)) - 1)
+
     def _apply(
         self,
         solve_config: Puzzle.SolveConfig,
@@ -153,9 +156,7 @@ class TSP(Puzzle):
         new_mask = state.mask | jnp.where(
             jnp.arange(state.mask.size) == action // 8, bit, jnp.uint8(0)
         )
-        all_visited = jnp.all(new_mask[:-1] == 255) & (
-            new_mask[-1] == (1 << (self.size % 8 or 8)) - 1
-        )
+        all_visited = self._all_visited(new_mask)
         cost = jnp.where(
             visited, jnp.inf, context.distance_matrix[state.point, action]
         ) + jnp.where(
@@ -192,9 +193,7 @@ class TSP(Puzzle):
         """
         TSP is solved when all points have been visited.
         """
-        return jnp.all(state.mask[:-1] == 255) & (
-            state.mask[-1] == (1 << (self.size % 8 or 8)) - 1
-        )
+        return self._all_visited(state.mask)
 
     def action_to_string(self, action: int) -> str:
         """
