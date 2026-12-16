@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
@@ -252,6 +252,7 @@ class Puzzle(ABC):
         self.get_solve_config = jax.jit(self.get_solve_config)
         self.get_inits = jax.jit(self.get_inits)
         self.get_actions = jax.jit(self.get_actions)
+        self._replay_block = jax.jit(self._replay_block)
         self.batched_get_actions = jax.jit(
             self.batched_get_actions, static_argnums=(4,)
         )
@@ -487,6 +488,52 @@ class Puzzle(ABC):
             state,
         )
         return next_state, jax.lax.select(valid, cost, jnp.float32(jnp.inf))
+
+    def _replay_block(self, solve_config, state, actions):
+        # Return individual device states so the host need not slice a stacked
+        # state tree at each step. Only the small cost vector is read back.
+        states, costs = [], []
+        for action in actions:
+            state, cost = self.get_actions(solve_config, state, action)
+            states.append(state)
+            costs.append(cost)
+        return states, jnp.stack(costs)
+
+    def replay_actions(
+        self, solve_config: SolveConfig, state: State, actions: Sequence[int]
+    ) -> Iterator[tuple[State, float]]:
+        """Yield successive states and step costs up to the first blocked move.
+
+        This host iterator excludes the starting state and the blocked move.
+        Use in-range indices. Native transitions are evaluated in short blocks
+        so path length does not affect the compiled shape.
+        """
+        # Preserve scalar dispatch for custom transitions and unusual indices.
+        if (
+            len(actions) <= 1
+            or type(self).get_actions is not Puzzle.get_actions
+            or any(a < 0 or a >= self.action_size for a in actions)
+        ):
+            for action in actions:
+                state, cost = self.get_actions(solve_config, state, action)
+                step_cost = float(cost)
+                if not isfinite(step_cost):
+                    return
+                yield state, step_cost
+            return
+
+        width = 4
+        for start in range(0, len(actions), width):
+            block = actions[start : start + width]
+            padded = np.zeros(width, dtype=np.int32)
+            padded[: len(block)] = block
+            states, costs = self._replay_block(solve_config, state, padded)
+            for state, cost in zip(
+                states, jax.device_get(costs)[: len(block)], strict=False
+            ):
+                if not isfinite(cost):
+                    return
+                yield state, float(cost)
 
     def _apply(
         self,
