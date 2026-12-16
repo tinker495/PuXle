@@ -287,6 +287,16 @@ class TowerOfHanoi(Puzzle):
             ),
         )
 
+    def _top_disk(
+        self, positions: jax.Array, disks: jax.Array, peg: jax.Array
+    ) -> jax.Array:
+        """Return the smallest disk index per peg, or num_disks for an empty peg."""
+        return jnp.min(
+            jnp.where(positions == peg, disks, self.num_disks),
+            axis=-1,
+            initial=self.num_disks,
+        )
+
     def _apply(
         self,
         solve_config: "TowerOfHanoi.SolveConfig",
@@ -296,14 +306,8 @@ class TowerOfHanoi(Puzzle):
         source, target = self._possible_moves[action]
         positions = state.disk_pegs_unpacked
         disks = jnp.arange(self.num_disks)
-        moving = jnp.min(
-            jnp.where(positions == source, disks, self.num_disks),
-            initial=self.num_disks,
-        )
-        destination = jnp.min(
-            jnp.where(positions == target, disks, self.num_disks),
-            initial=self.num_disks,
-        )
+        moving = self._top_disk(positions, disks, source)
+        destination = self._top_disk(positions, disks, target)
         positions = jnp.where(
             disks == moving, target.astype(positions.dtype), positions
         )
@@ -316,14 +320,8 @@ class TowerOfHanoi(Puzzle):
     ) -> tuple["TowerOfHanoi.State", jax.Array]:
         positions = state.disk_pegs_unpacked
         disks = jnp.arange(self.num_disks)
-        top = jnp.min(
-            jnp.where(
-                positions[None, :] == jnp.arange(self.num_pegs)[:, None],
-                disks,
-                self.num_disks,
-            ),
-            axis=1,
-            initial=self.num_disks,
+        top = self._top_disk(
+            positions[None, :], disks, jnp.arange(self.num_pegs)[:, None]
         )
         moving = top[self._possible_moves[:, 0]]
         targets = self._possible_moves[:, 1]
