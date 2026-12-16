@@ -492,12 +492,12 @@ class Puzzle(ABC):
     def _replay_block(self, solve_config, state, actions):
         # Return individual device states so the host need not slice a stacked
         # state tree at each step. Only the small cost vector is read back.
-        states, costs = [], []
-        for action in actions:
-            state, cost = self.get_actions(solve_config, state, action)
-            states.append(state)
-            costs.append(cost)
-        return states, jnp.stack(costs)
+        def step(current, action):
+            successor, cost = self.get_actions(solve_config, current, action)
+            return successor, (successor, cost)
+
+        _, (states, costs) = jax.lax.scan(step, state, actions, unroll=2)
+        return tuple(states[i] for i in range(len(actions))), costs
 
     def replay_actions(
         self, solve_config: SolveConfig, state: State, actions: Sequence[int]
@@ -522,7 +522,7 @@ class Puzzle(ABC):
                 yield state, step_cost
             return
 
-        width = 4
+        width = 16
         for start in range(0, len(actions), width):
             block = actions[start : start + width]
             padded = np.zeros(width, dtype=np.int32)
