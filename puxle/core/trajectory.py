@@ -295,29 +295,32 @@ def create_hindsight_target_triangular_shuffled_path(
     flat_target_states = target_states.flatten()
     final_solve_configs = puzzle.batched_hindsight_transform(
         flat_tiled_sc, flat_target_states
-    ).reshape((k_max, shuffle_parallel, -1))
+    ).reshape((k_max, shuffle_parallel))
 
-    k_transposed = k.transpose((1, 0))
-    sort_indices = jnp.argsort(k_transposed, axis=1)
-
-    def _sort_and_transpose(arr_tree):
-        def _op(arr):
-            arr_t = jnp.swapaxes(arr, 0, 1)
-            indices = sort_indices
-            while indices.ndim < arr_t.ndim:
-                indices = indices[..., jnp.newaxis]
-            return jnp.take_along_axis(arr_t, indices, axis=1)
-
-        return jax.tree_util.tree_map(_op, arr_tree)
-
-    final_solve_configs = _sort_and_transpose(final_solve_configs)
-    final_start_states = _sort_and_transpose(start_states)
-    final_move_costs = _sort_and_transpose(final_move_costs)
-    final_move_costs_tm1 = _sort_and_transpose(final_move_costs_tm1)
-    final_actions = _sort_and_transpose(final_actions)
-    final_action_costs = _sort_and_transpose(final_action_costs)
-
-    step_indices = jnp.take_along_axis(k_transposed, sort_indices, axis=1)
+    (
+        step_indices,
+        (
+            final_solve_configs,
+            final_start_states,
+            final_move_costs,
+            final_move_costs_tm1,
+            final_actions,
+            final_action_costs,
+        ),
+    ) = xnp.sort_by_key(
+        k.transpose((1, 0)),
+        (
+            xnp.swapaxes(final_solve_configs, 0, 1),
+            xnp.swapaxes(start_states, 0, 1),
+            xnp.swapaxes(final_move_costs, 0, 1),
+            xnp.swapaxes(final_move_costs_tm1, 0, 1),
+            xnp.swapaxes(final_actions, 0, 1),
+            xnp.swapaxes(final_action_costs, 0, 1),
+        ),
+        axis=1,
+        descending=False,
+        stable=True,
+    )
 
     parent_indices = jnp.full((shuffle_parallel, k_max), -1, dtype=jnp.int32)
     return _flatten_batch_time_trajectory(
