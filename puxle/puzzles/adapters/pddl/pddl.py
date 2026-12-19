@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pddl
 from pddl.core import Domain, Problem
-from xtructure import Xtructurable
+from xtructure import RaggedArray, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 
@@ -247,6 +247,71 @@ class PDDL(Puzzle):
         )
         cost = jnp.where(applicable, jnp.float32(1.0), jnp.float32(jnp.inf))
         return state.replace(atoms=next_atoms), cost
+
+    @property
+    def supports_sparse_neighbours(self) -> bool:
+        """PDDL expands only applicable actions via the 3-stage ragged kernel."""
+        return True
+
+    def _batched_get_neighbours_ragged(
+        self,
+        solve_configs: Any,
+        states: Any,
+        filleds: bool | jax.Array,
+        *,
+        max_nnz: int,
+        multi_solve_config: bool = False,
+    ) -> tuple[RaggedArray, jax.Array]:
+        """3-stage sparse PDDL expansion: bitpacked applicability -> O(BA) pack -> effects."""
+        batch_size = states.atoms.shape[0]
+        filled_mask = jnp.broadcast_to(
+            jnp.asarray(filleds, dtype=jnp.bool_), (batch_size,)
+        )
+        s_words = packed_bytes_to_uint32(states.atoms, self.num_packed_words)
+        context = solve_configs.InstanceContext
+
+        # Stage 1: compute bool[B, A] applicability from uint32 preconditions only
+        # (never materializes a dense (B, A) child-state tensor).
+        if multi_solve_config:
+            pre = context.pre_mask
+            pre_neg = context.pre_neg_mask
+        else:
+            pre = context.pre_mask[None, :, :]
+            pre_neg = context.pre_neg_mask[None, :, :]
+
+        applicable = (
+            filled_mask[:, None]
+            & jnp.all((s_words[:, None, :] & pre) == pre, axis=-1)
+            & jnp.all((s_words[:, None, :] & pre_neg) == 0, axis=-1)
+        )
+
+        # Bitcast only the small static action effect masks (A, W) -> (A, bytes).
+        add_bytes = uint32_to_packed_bytes(context.add_mask, self.num_packed_bytes)
+        del_bytes = uint32_to_packed_bytes(context.del_mask, self.num_packed_bytes)
+        sparse_cls = self.SparseNeighbour
+
+        # Stage 2 & 3: O(B*A) linear coordinate compaction (zero sort) followed by
+        # bitwise effect transitions on only the `max_nnz` packed entries.
+        def _apply_packed(
+            parent_idx: jax.Array, action_idx: jax.Array, active: jax.Array
+        ) -> Xtructurable:
+            parent_atoms = states.atoms[parent_idx]
+            if multi_solve_config:
+                add_sel = add_bytes[parent_idx, action_idx]
+                del_sel = del_bytes[parent_idx, action_idx]
+            else:
+                add_sel = add_bytes[action_idx]
+                del_sel = del_bytes[action_idx]
+            child_atoms = (parent_atoms & ~del_sel) | add_sel
+            costs = jnp.where(active, jnp.float32(1.0), jnp.float32(jnp.inf))
+            return sparse_cls(
+                state=self.State(atoms=child_atoms),
+                parent_idx=parent_idx,
+                action=action_idx,
+                cost=costs,
+            )
+
+        return RaggedArray.from_2d_mask_with(applicable, _apply_packed, max_nnz=max_nnz)
 
     def is_solved(self, solve_config: Any, state: Any) -> jax.Array:
         """Check if state satisfies conjunctive goal bits directly on packed bytes."""
