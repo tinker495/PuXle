@@ -9,7 +9,7 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
-from xtructure import FieldDescriptor, Xtructurable
+from xtructure import FieldDescriptor, RaggedArray, Xtructurable
 from xtructure.core.layout import get_type_layout
 
 from puxle.render import attach_state_renderer
@@ -110,6 +110,11 @@ class Puzzle(ABC):
 
     action_size: int = None
     renderer_host_inputs: bool = True
+
+    @property
+    def supports_sparse_neighbours(self) -> bool:
+        """Whether this puzzle provides a dedicated sparse ragged neighbour kernel."""
+        return False
 
     @property
     def inverse_action_map(self) -> Optional[jnp.ndarray]:
@@ -259,6 +264,11 @@ class Puzzle(ABC):
         self.get_neighbours = jax.jit(self.get_neighbours)
         self.batched_get_neighbours = jax.jit(
             self.batched_get_neighbours, static_argnums=(3,)
+        )
+        self._sparse_neighbour_cls: type[Xtructurable] | None = None
+        self.batched_get_neighbours_ragged = jax.jit(
+            self.batched_get_neighbours_ragged,
+            static_argnames=("max_nnz", "multi_solve_config"),
         )
         self.is_solved = jax.jit(self.is_solved)
         self.batched_is_solved = jax.jit(self.batched_is_solved, static_argnums=(2,))
@@ -557,7 +567,7 @@ class Puzzle(ABC):
         self,
         solve_configs: SolveConfig,
         states: State,
-        filleds: bool = True,
+        filleds: bool | jax.Array = True,
         multi_solve_config: bool = False,
     ) -> tuple[State, chex.Array]:
         """Vectorised version of :meth:`get_neighbours`.
@@ -581,6 +591,84 @@ class Puzzle(ABC):
             return jax.vmap(self.get_neighbours, in_axes=(None, 0, 0), out_axes=(1, 1))(
                 solve_configs, states, filleds
             )
+
+    @property
+    def SparseNeighbour(self) -> type[Xtructurable]:
+        """Lazily constructed ``Xtructurable`` entry stored inside ragged neighbour results."""
+        if self._sparse_neighbour_cls is None:
+            state_cls = self.State
+
+            class SparseNeighbour(Xtructurable):
+                state: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=state_cls)]
+                parent_idx: Annotated[
+                    jax.Array, FieldDescriptor.scalar(dtype=jnp.int32)
+                ]
+                action: Annotated[jax.Array, FieldDescriptor.scalar(dtype=jnp.int32)]
+                cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=jnp.float32)]
+
+            self._sparse_neighbour_cls = SparseNeighbour
+        return self._sparse_neighbour_cls
+
+    def _batched_get_neighbours_ragged(
+        self,
+        solve_configs: SolveConfig,
+        states: State,
+        filleds: bool | jax.Array,
+        *,
+        max_nnz: int,
+        multi_solve_config: bool = False,
+    ) -> tuple[RaggedArray, jax.Array]:
+        """Default dense-to-ragged adapter; sparse puzzles override without dense materialization."""
+        neighbours, costs = self.batched_get_neighbours(
+            solve_configs, states, filleds, multi_solve_config=multi_solve_config
+        )
+        costs_arr = jnp.asarray(costs, dtype=jnp.float32)
+        valid_mask = jnp.isfinite(costs_arr.T)
+        sparse_cls = self.SparseNeighbour
+
+        def _gather(
+            parent_idx: jax.Array, action_idx: jax.Array, active: jax.Array
+        ) -> Xtructurable:
+            gathered_states = jax.tree_util.tree_map(
+                lambda x: x[action_idx, parent_idx], neighbours
+            )
+            gathered_costs = jnp.where(
+                active,
+                costs_arr[action_idx, parent_idx],
+                jnp.float32(jnp.inf),
+            )
+            return sparse_cls(
+                state=gathered_states,
+                parent_idx=parent_idx,
+                action=action_idx,
+                cost=gathered_costs,
+            )
+
+        return RaggedArray.from_2d_mask_with(valid_mask, _gather, max_nnz=max_nnz)
+
+    def batched_get_neighbours_ragged(
+        self,
+        solve_configs: SolveConfig,
+        states: State,
+        filleds: bool | jax.Array = True,
+        *,
+        max_nnz: int,
+        multi_solve_config: bool = False,
+    ) -> tuple[RaggedArray, jax.Array]:
+        """Return active neighbours packed into a CSR ``RaggedArray`` and an ``overflow`` flag.
+
+        The packed ``RaggedArray`` stores :attr:`SparseNeighbour` entries of length
+        ``max_nnz`` grouped by parent batch index ``0..batch_size-1``. When the
+        total number of valid children in the batch exceeds ``max_nnz``,
+        ``overflow`` is ``True`` so callers can fall back without silent drops.
+        """
+        return self._batched_get_neighbours_ragged(
+            solve_configs,
+            states,
+            filleds,
+            max_nnz=max_nnz,
+            multi_solve_config=multi_solve_config,
+        )
 
     def get_neighbours(
         self, solve_config: SolveConfig, state: State, filled: bool | jax.Array = True
