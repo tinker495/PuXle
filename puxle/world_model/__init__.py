@@ -5,14 +5,18 @@ from __future__ import annotations
 from puxle._lazy_imports import lazy_dir, load_lazy_export
 
 __all__ = [
+    "WorldModelLRScheduleName",
+    "WorldModelOptimizerName",
     "accuracy_fn",
     "apply_with_conditional_batch_stats",
+    "build_world_model_optimizer",
     "create_eval_trajectory",
     "create_sample_data",
     "create_shuffled_path",
     "download_world_model_dataset",
     "get_puxle_home",
     "get_sample_data_builder",
+    "get_skipped_nonfinite_steps",
     "get_world_model_dataset_builder",
     "is_world_model_dataset_downloaded",
     "round_through_gradient",
@@ -30,17 +34,21 @@ _RESOURCES = ".resources"
 _TRAIN = ".world_model_train"
 
 _EXPORTS = {
+    "WorldModelLRScheduleName": (_TRAIN, "WorldModelLRScheduleName"),
+    "WorldModelOptimizerName": (_TRAIN, "WorldModelOptimizerName"),
     "accuracy_fn": (_TRAIN, "accuracy_fn"),
     "apply_with_conditional_batch_stats": (
         _TRAIN,
         "apply_with_conditional_batch_stats",
     ),
+    "build_world_model_optimizer": (_TRAIN, "build_world_model_optimizer"),
     "create_eval_trajectory": (_DATASET, "create_eval_trajectory"),
     "create_sample_data": (_DATASET, "create_sample_data"),
     "create_shuffled_path": (_DATASET, "create_shuffled_path"),
     "download_world_model_dataset": (_RESOURCES, "download_world_model_dataset"),
     "get_puxle_home": (_RESOURCES, "get_puxle_home"),
     "get_sample_data_builder": (_DATASET, "get_sample_data_builder"),
+    "get_skipped_nonfinite_steps": (_TRAIN, "get_skipped_nonfinite_steps"),
     "get_world_model_dataset_builder": (_DATASET, "get_world_model_dataset_builder"),
     "is_world_model_dataset_downloaded": (
         _RESOURCES,

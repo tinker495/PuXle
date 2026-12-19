@@ -45,10 +45,16 @@ class TrainOptions:
     data_dir: Path | None = None
     epochs: int = 200
     mini_batch_size: int = 1_000
-    optimizer: Literal["adam", "sgd"] = "adam"
+    optimizer: Literal["adamw", "nadamw", "muon", "ademamix", "adam", "sgd"] = "adamw"
     learning_rate: float = 3e-3
-    lr_schedule: Literal["constant", "cosine"] = "cosine"
-    """`cosine` decays the learning rate to zero over all training steps."""
+    weight_decay: float = 1e-5
+    """Decoupled weight decay on >=2D weight kernels (biases and BatchNorm stats excluded)."""
+    lr_schedule: Literal["warmup_cosine", "cosine", "constant"] = "warmup_cosine"
+    """`warmup_cosine` warms up over `--warmup-ratio` then cosine-decays to `--min-lr-ratio`."""
+    warmup_ratio: float = 0.02
+    """Fraction of total training steps spent in linear LR warmup."""
+    min_lr_ratio: float = 0.01
+    """Final learning rate as a fraction of `--learning-rate` for cosine schedules."""
     save_every: int = 100
     seed: int = 0
     """Seeds minibatch shuffling and, with --reset, parameter initialization."""
@@ -221,11 +227,11 @@ def _resolve_world_model_preset(name: str):
 
 def train(options: TrainOptionsArg) -> int:
     """Train a registered world model."""
-    import optax
-
     from puxle import WorldModelPuzzle
     from puxle.world_model import (
         apply_with_conditional_batch_stats,
+        build_world_model_optimizer,
+        get_skipped_nonfinite_steps,
         world_model_eval_builder,
         world_model_train_builder,
     )
@@ -309,18 +315,15 @@ def train(options: TrainOptionsArg) -> int:
             method=model.train_info,
         )
 
-    learning_rate = (
-        optax.cosine_decay_schedule(
-            options.learning_rate,
-            options.epochs * math.ceil(len(actions) / options.mini_batch_size),
-        )
-        if options.lr_schedule == "cosine"
-        else options.learning_rate
-    )
-    optimizer = (
-        optax.adam(learning_rate)
-        if options.optimizer == "adam"
-        else optax.sgd(learning_rate)
+    total_steps = options.epochs * math.ceil(len(actions) / options.mini_batch_size)
+    optimizer = build_world_model_optimizer(
+        optimizer_name=options.optimizer,
+        learning_rate=options.learning_rate,
+        total_steps=total_steps,
+        lr_schedule=options.lr_schedule,
+        weight_decay=options.weight_decay,
+        warmup_ratio=options.warmup_ratio,
+        min_lr_ratio=options.min_lr_ratio,
     )
     eval_fn = world_model_eval_builder(train_info_fn, options.mini_batch_size)
     params = world_model.params
@@ -397,10 +400,13 @@ def train(options: TrainOptionsArg) -> int:
                 epoch_progress.set_postfix(phase="evaluation", **losses)
                 eval_accuracy = eval_fn(params, (eval_states, eval_actions))
                 losses["eval"] = f"{float(eval_accuracy):.1%}"
+                skipped = int(get_skipped_nonfinite_steps(opt_state))
+                skipped_suffix = f" skipped_nonfinite={skipped}" if skipped > 0 else ""
                 tqdm.write(
                     f"epoch={epoch} loss={float(loss):.6f} ae={float(ae_loss):.6f} "
                     f"wm={float(wm_loss):.6f} wm_weight={float(wm_weight):.6f} "
                     f"accuracy={float(accuracy):.6f} eval={float(eval_accuracy):.6f}"
+                    f"{skipped_suffix}"
                 )
             if options.save_every > 0 and (epoch + 1) % options.save_every == 0:
                 epoch_progress.set_postfix(phase="saving checkpoint", **losses)

@@ -3048,7 +3048,7 @@ requires-dist = [
     { name = "myst-parser", marker = "extra == 'docs'" },
     { name = "numpy", specifier = ">=2.2.0" },
     { name = "opencv-python-headless", specifier = ">=4.10.0" },
-    { name = "optax", specifier = ">=0.2.0" },
+    { name = "optax", specifier = ">=0.2.9" },
     { name = "pddl", specifier = ">=0.4.3" },
     { name = "pillow", specifier = ">=9.0.0" },
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=7.0" },
