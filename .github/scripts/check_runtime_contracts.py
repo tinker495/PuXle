@@ -161,12 +161,13 @@ def check_version_consistency(root: Path) -> list[str]:
 
 
 def check_lockfile_main_commits(
-    root: Path, *, check_upstream_main: bool = False
-) -> list[str]:
+    root: Path, *, check_upstream_main: bool, check_editable: bool
+) -> tuple[list[str], list[str]]:
     errors: list[str] = []
+    warnings: list[str] = []
     lock_path = root / "uv.lock"
     if not lock_path.is_file():
-        return ["uv.lock is missing."]
+        return ["uv.lock is missing."], warnings
 
     lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = {
@@ -193,6 +194,8 @@ def check_lockfile_main_commits(
             continue
         repo_part, locked_sha = git_src.split("#", 1)
         repo_url = repo_part.split("?", 1)[0]
+        if check_editable:
+            warnings.extend(check_editable_git_dep_alignment(pkg_name, locked_sha))
         if not check_upstream_main:
             continue
         proc = subprocess.run(
@@ -215,7 +218,33 @@ def check_lockfile_main_commits(
                 f"Refresh with: uv lock --upgrade-package {pkg_name}"
             )
 
-    return errors
+    return errors, warnings
+
+
+def check_editable_git_dep_alignment(pkg_name: str, locked_sha: str) -> list[str]:
+    """Check the imported checkout, not a sibling guessed from directory names."""
+    spec = importlib.util.find_spec(pkg_name)
+    if spec is None or spec.origin is None:
+        return []
+    origin = Path(spec.origin).resolve()
+    if "site-packages" in origin.parts or "dist-packages" in origin.parts:
+        return []
+    repo = next((p for p in origin.parents if (p / ".git").exists()), None)
+    if repo is None:
+        return []
+    warnings = check_checkout_alignment(repo)
+    try:
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=10
+        ).strip()
+    except (FileNotFoundError, subprocess.SubprocessError) as exc:
+        warnings.append(f"Cannot compare editable {pkg_name} to uv.lock: {exc}")
+        return warnings
+    if head != locked_sha:
+        warnings.append(
+            f"Editable {pkg_name} ({head[:12]}) differs from uv.lock ({locked_sha[:12]})."
+        )
+    return warnings
 
 
 def _extract_string_list(node: ast.AST) -> list[str] | None:
@@ -477,6 +506,48 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
     return errors
 
 
+def check_checkout_alignment(root: Path) -> list[str]:
+    """Compare against the local tracking ref only, without fetching."""
+    if not (root / ".git").exists():
+        return []
+    try:
+        counts = subprocess.run(
+            [
+                "git",
+                "rev-list",
+                "--left-right",
+                "--count",
+                "HEAD...refs/remotes/origin/main",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if counts.returncode:
+            # Archives, new clones and shallow CI checkouts may lack the tracking ref.
+            return []
+        ahead, behind = map(int, counts.stdout.split())
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=root,
+            text=True,
+            timeout=10,
+        ).strip()
+    except (FileNotFoundError, subprocess.SubprocessError) as exc:
+        return [f"{root.name}: cannot check origin/main alignment: {exc}"]
+    if behind:
+        return [
+            f"{root.name} ({branch}) is {behind} commit(s) behind origin/main; check the base."
+        ]
+    if not ahead and branch not in {"main", "HEAD"}:
+        return [
+            f"{root.name} ({branch}) is already included in origin/main; check the branch."
+        ]
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -501,13 +572,17 @@ def main() -> int:
     errors: list[str] = []
     errors.extend(check_pyproject_contracts(root))
     errors.extend(check_version_consistency(root))
-    errors.extend(
-        check_lockfile_main_commits(
-            root,
-            check_upstream_main=args.check_upstream_main and not args.offline,
-        )
+    lock_errors, warnings = check_lockfile_main_commits(
+        root,
+        check_upstream_main=args.check_upstream_main and not args.offline,
+        check_editable=not args.offline,
     )
+    errors.extend(lock_errors)
     errors.extend(check_runtime_imports_and_cli(root))
+    if not args.offline:
+        warnings.extend(check_checkout_alignment(root))
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
 
     if errors:
         print(f"Runtime contract violations ({len(errors)}):", file=sys.stderr)
