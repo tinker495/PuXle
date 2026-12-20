@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tomllib
 from collections import Counter
@@ -99,6 +100,37 @@ def check(root: Path, interpreter: Path) -> list[Diagnostic]:
     return diagnostics
 
 
+def _site_packages_has_project(package_name: str = "puxle") -> bool:
+    """Return True if site-packages contains an installed or editable copy of `package_name`."""
+    candidates: list[Path] = []
+    for key in ("purelib", "platlib"):
+        path_str = sysconfig.get_path(key)
+        if path_str:
+            candidate = Path(path_str)
+            if candidate not in candidates and candidate.is_dir():
+                candidates.append(candidate)
+    for site_dir in candidates:
+        if (site_dir / package_name).exists():
+            return True
+        if any(site_dir.glob(f"*{package_name}*.pth")):
+            return True
+    return False
+
+
+def _can_reuse_current_interpreter(root: Path, target: Path) -> bool:
+    """Reuse sys.executable when dependencies match and no puxle install contaminates site-packages."""
+    if _site_packages_has_project("puxle"):
+        return False
+    for filename in ("pyproject.toml", "uv.lock"):
+        root_file = root / filename
+        target_file = target / filename
+        if not root_file.is_file() or not target_file.is_file():
+            return False
+        if root_file.read_bytes() != target_file.read_bytes():
+            return False
+    return True
+
+
 def target_interpreter(target: Path) -> Path:
     manifest = tomllib.loads((target / "pyproject.toml").read_text())
     command = [
@@ -109,6 +141,8 @@ def target_interpreter(target: Path) -> Path:
         str(target),
         "--python",
         sys.executable,
+        "--no-default-groups",
+        "--no-install-project",
     ]
     if (target / "uv.lock").is_file():
         command.append("--locked")
@@ -155,7 +189,15 @@ def main() -> int:
             source.extractall(target, filter="data")
         # Keep the checker/config fixed while loading each revision's dependencies.
         (target / "ty.toml").write_bytes((root / "ty.toml").read_bytes())
-        previous = check(target, target_interpreter(target))
+        if _can_reuse_current_interpreter(root, target):
+            print(
+                "Target dependencies: reusing current interpreter (manifest/lock unchanged)",
+                flush=True,
+            )
+            base_interpreter = Path(sys.executable)
+        else:
+            base_interpreter = target_interpreter(target)
+        previous = check(target, base_interpreter)
         current = check(root, Path(sys.executable))
     renamed = subprocess.check_output(
         [

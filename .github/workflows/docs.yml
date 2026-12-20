@@ -20,23 +20,21 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
 
       - name: Install dependencies
-        run: uv sync --extra docs
+        run: uv sync --locked --no-default-groups --extra docs
 
       - name: Build Sphinx documentation
-        run: uv run make -C docs html
+        run: uv run --no-sync make -C docs html
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
