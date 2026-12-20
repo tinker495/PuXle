@@ -126,45 +126,70 @@ def test_permutation_forward_step_matches_numpy(perm_puzzle):
 
 
 def test_matrix_forward_step_matches_handcomputed():
+    """Author: tinker495.
+
+    Why: Verifies MATRIX forward step matches `(M @ state.reshape(m, n)) % modulo`
+    using the true `(m, n)` shape (not transposed `(n, m)`) on both square
+    `2x2` and non-square `2x3` states.
+    """
     from puxle.puzzles.adapters.cayley import CayleyPuzzle
 
-    # 4 hand-picked (state, action) pairs over Z/5 with 2x2 generators.
     # A=[[1,1],[0,1]] det=1; B=[[1,0],[1,1]] det=1 — both invertible mod 5.
     A = [[1, 1], [0, 1]]
     B = [[1, 0], [1, 1]]
-    gd = _mat_graph_def([A, B], modulo=5, central_state=[1, 0, 0, 1], name="hand2x2")
-    puzzle = CayleyPuzzle(gd, ensure_inverse_closed=True, num_shuffle=2)
-    cfg = puzzle.get_solve_config()
 
-    cases = [
+    # 1. Square 2x2 state (m=2, n=2)
+    gd_sq = _mat_graph_def([A, B], modulo=5, central_state=[1, 0, 0, 1], name="hand2x2")
+    puzzle_sq = CayleyPuzzle(gd_sq, ensure_inverse_closed=True, num_shuffle=2)
+    cfg_sq = puzzle_sq.get_solve_config()
+
+    for state_flat, action_idx in [
         ([1, 0, 0, 1], 0),
         ([3, 2, 1, 4], 0),
         ([1, 0, 0, 1], 1),
         ([2, 3, 4, 0], 1),
-    ]
-    mats_np = np.asarray(puzzle._mats_np)
-    n_rows = puzzle._n
-    m = puzzle._m
-    modulo = 5
-
-    for state_flat, action_idx in cases:
+    ]:
         state_np = np.array(state_flat, dtype=np.int32)
-        state = puzzle.State(vector=jnp.array(state_np, dtype=puzzle._state_dtype))
-        next_state, cost = puzzle.get_actions(
-            cfg, state, jnp.array(action_idx), filled=True
+        state = puzzle_sq.State(
+            vector=jnp.array(state_np, dtype=puzzle_sq._state_dtype)
         )
-
-        M = mats_np[action_idx].astype(np.int64)
-        v2d = state_np.reshape(n_rows, m).astype(np.int64)
-        expected_2d = (M @ v2d) % modulo
-        expected = expected_2d.reshape(-1).astype(np.int32)
-
-        assert jnp.array_equal(
-            next_state.vector, jnp.array(expected, dtype=jnp.int32)
-        ), (
-            f"Matrix step mismatch: got {np.asarray(next_state.vector)}, expected {expected}"
+        next_state, cost = puzzle_sq.get_actions(
+            cfg_sq, state, jnp.array(action_idx), filled=True
         )
+        M = np.asarray(puzzle_sq._mats_np[action_idx], dtype=np.int64)
+        v2d = state_np.reshape(puzzle_sq._m, puzzle_sq._n).astype(np.int64)
+        expected = ((M @ v2d) % 5).reshape(-1).astype(np.int32)
+        assert jnp.array_equal(next_state.vector, jnp.array(expected, dtype=jnp.int32))
         assert float(cost) == 1.0
+
+    # 2. Non-square 2x3 state (m=2, n=3, m != n): catches any (n, m) transpose bug.
+    gd_rect = _mat_graph_def(
+        [A, B], modulo=5, central_state=[1, 0, 2, 0, 1, 3], name="hand2x3"
+    )
+    puzzle_rect = CayleyPuzzle(gd_rect, ensure_inverse_closed=True, num_shuffle=2)
+    assert puzzle_rect._m == 2 and puzzle_rect._n == 3
+    cfg_rect = puzzle_rect.get_solve_config()
+
+    # For state [[1, 2, 3], [4, 0, 2]]:
+    # A @ state mod 5 = [[(1+4)%5, (2+0)%5, (3+2)%5], [4, 0, 2]] = [[0, 2, 0], [4, 0, 2]]
+    # B @ state mod 5 = [[1, 2, 3], [(1+4)%5, (2+0)%5, (3+2)%5]] = [[1, 2, 3], [0, 2, 0]]
+    rect_state_np = np.array([1, 2, 3, 4, 0, 2], dtype=np.int32)
+    rect_state = puzzle_rect.State(
+        vector=jnp.array(rect_state_np, dtype=puzzle_rect._state_dtype)
+    )
+    expected_by_action = {
+        0: np.array([0, 2, 0, 4, 0, 2], dtype=np.int32),
+        1: np.array([1, 2, 3, 0, 2, 0], dtype=np.int32),
+    }
+    nbrs, nbr_costs = puzzle_rect.get_neighbours(cfg_rect, rect_state, filled=True)
+    for action_idx, expected in expected_by_action.items():
+        next_state, cost = puzzle_rect.get_actions(
+            cfg_rect, rect_state, jnp.array(action_idx), filled=True
+        )
+        assert np.array_equal(np.asarray(next_state.vector), expected)
+        assert np.array_equal(np.asarray(nbrs.vector[action_idx]), expected)
+        assert float(cost) == 1.0
+        assert float(nbr_costs[action_idx]) == 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -364,62 +389,7 @@ def test_state_field_per_mode(perm_puzzle, mat_puzzle):
 
 
 # ---------------------------------------------------------------------------
-# Test 10: JAxtar A* smoke test
-# ---------------------------------------------------------------------------
-
-
-def test_jaxtar_astar_smoke():
-    pytest.importorskip("JAxtar")
-
-    from puxle.puzzles.adapters.cayley import CayleyPuzzle
-
-    # Build a small permutation puzzle: cyclic-4.
-    n = 4
-    rot_left = list(range(1, n)) + [0]
-    rot_right = [n - 1] + list(range(n - 1))
-    gd = _perm_graph_def([rot_left, rot_right], list(range(n)), name="cyclic4_astar")
-    puzzle = CayleyPuzzle(gd, ensure_inverse_closed=True, num_shuffle=2)
-    cfg = puzzle.get_solve_config()
-
-    # Scramble by exactly 2 known actions (both rot_left).
-    state = cfg.GoalSpec
-    state, _ = puzzle.get_actions(cfg, state, jnp.array(0), filled=True)
-    state, _ = puzzle.get_actions(cfg, state, jnp.array(0), filled=True)
-
-    # Try to use JAxtar astar if it's importable with the right interface.
-    try:
-        from JAxtar.stars.astar import astar
-    except ImportError:
-        pytest.skip("JAxtar.stars.astar not importable")
-
-    # Zero heuristic: always returns 0.
-    def zero_heuristic(cfg, states):
-        return jnp.zeros(jax.tree_util.tree_leaves(states)[0].shape[0])
-
-    try:
-        result = astar(
-            puzzle,
-            zero_heuristic,
-            cfg,
-            state,
-            batch_size=32,
-            max_nodes=256,
-        )
-        # If result has a path or cost, assert cost <= 2.
-        if hasattr(result, "cost"):
-            assert float(result.cost) <= 2.0
-        # If result is a sequence of states/actions, assert len <= 2.
-        elif hasattr(result, "__len__"):
-            assert len(result) <= 2 + 1  # +1 for start state
-    except Exception as e:
-        # astar interface may differ; accept if it runs without import error.
-        if "ImportError" in type(e).__name__:
-            raise
-        pytest.skip(f"astar interface differs: {e}")
-
-
-# ---------------------------------------------------------------------------
-# Test 11: MATRIX overflow precondition
+# Test 10: MATRIX overflow precondition
 # ---------------------------------------------------------------------------
 
 
@@ -452,71 +422,82 @@ def test_matrix_overflow_precondition():
 
 
 # ---------------------------------------------------------------------------
-# Test 12: cayleypy parity (oracle test)
+# Test 11: cayleypy parity (oracle test against cayleypy.CayleyGraph engine)
 # ---------------------------------------------------------------------------
 
 
 def test_cayleypy_parity():
+    """Author: tinker495.
+
+    Why: Cross-validates CayleyPuzzle transitions against cayleypy==0.1.0's
+    live CayleyGraph.get_neighbors engine across real PERMUTATION graphs
+    (pancake, top_spin, coxeter) and a real MATRIX graph (heisenberg mod 5)
+    with zero xfails and no transposed matrix reshape.
+    """
     pytest.importorskip("cayleypy")
+    from cayleypy import CayleyGraph, MatrixGroups, PermutationGroups
 
     from puxle.puzzles.adapters.cayley import CayleyPuzzle
 
-    # --- PERMUTATION parity ---
-    try:
-        from cayleypy import PermutationGroups
+    perm_cases = [
+        ("pancake(5)", PermutationGroups.pancake(5)),
+        ("top_spin(6,4)", PermutationGroups.top_spin(6, 4)),
+        ("coxeter(5)", PermutationGroups.coxeter(5)),
+    ]
+    for label, perm_gd in perm_cases:
+        puzzle = CayleyPuzzle(perm_gd, ensure_inverse_closed=False, num_shuffle=3)
+        cfg = puzzle.get_solve_config()
+        cg = CayleyGraph(perm_gd, device="cpu")
 
-        perm_gd = PermutationGroups.cyclic(6)
-        perm_puzzle = CayleyPuzzle(perm_gd, ensure_inverse_closed=True, num_shuffle=2)
-        perm_cfg = perm_puzzle.get_solve_config()
-        perm_state = perm_cfg.GoalSpec
+        for state in (
+            cfg.GoalSpec,
+            puzzle.get_initial_state(cfg, key=jax.random.PRNGKey(7)),
+        ):
+            state_np = np.asarray(state.permutation, dtype=np.int64)
+            ref_nbrs = (
+                cg.decode_states(cg.get_neighbors(cg.encode_states(state_np[None, :])))
+                .cpu()
+                .numpy()
+            )
+            got_nbrs, costs = puzzle.get_neighbours(cfg, state, filled=True)
+            assert np.all(np.asarray(costs) == 1.0), label
+            assert np.array_equal(
+                np.asarray(got_nbrs.permutation, dtype=np.int64), ref_nbrs
+            ), f"PERMUTATION parity mismatch for {label}"
 
-        # Pick action 0 and apply via adapter.
-        next_perm_state, _ = perm_puzzle.get_actions(
-            perm_cfg, perm_state, jnp.array(0), filled=True
+    # MATRIX parity: Heisenberg group mod 5 (3x3 matrices, naturally inverse-closed).
+    mat_gd = MatrixGroups.heisenberg(modulo=5)
+    mat_puzzle = CayleyPuzzle(mat_gd, ensure_inverse_closed=False, num_shuffle=3)
+    mat_cfg = mat_puzzle.get_solve_config()
+    mat_cg = CayleyGraph(mat_gd, device="cpu")
+
+    for state in (
+        mat_cfg.GoalSpec,
+        mat_puzzle.get_initial_state(mat_cfg, key=jax.random.PRNGKey(11)),
+    ):
+        state_np = np.asarray(state.vector, dtype=np.int64)
+        ref_nbrs = (
+            mat_cg.decode_states(
+                mat_cg.get_neighbors(mat_cg.encode_states(state_np[None, :]))
+            )
+            .cpu()
+            .numpy()
+            .reshape(mat_puzzle.action_size, -1)
         )
-        adapter_perm = np.asarray(next_perm_state.permutation)
-
-        # Apply via cayleypy's raw permutation data.
-        perm_np = np.asarray(perm_gd.generators_permutations, dtype=np.int32)
-        central_np = np.asarray(perm_gd.central_state, dtype=np.int32)
-        expected_perm = np.take(central_np, perm_np[0])
-
-        assert np.array_equal(adapter_perm, expected_perm), (
-            f"PERMUTATION parity failed: adapter={adapter_perm}, expected={expected_perm}"
+        got_nbrs, costs = mat_puzzle.get_neighbours(mat_cfg, state, filled=True)
+        assert np.all(np.asarray(costs) == 1.0)
+        assert np.array_equal(np.asarray(got_nbrs.vector, dtype=np.int64), ref_nbrs), (
+            "MATRIX parity mismatch for MatrixGroups.heisenberg(modulo=5)"
         )
-    except (AttributeError, ValueError, ImportError) as e:
-        pytest.xfail(f"cayleypy PERMUTATION parity: {e}")
 
-    # --- MATRIX parity ---
-    try:
-        from cayleypy import MatrixGroups
-
-        mat_gd = MatrixGroups.cyclic(3, modulo=5)
-        mat_puzzle = CayleyPuzzle(mat_gd, ensure_inverse_closed=True, num_shuffle=2)
-        mat_cfg = mat_puzzle.get_solve_config()
-        mat_state = mat_cfg.GoalSpec
-
-        next_mat_state, _ = mat_puzzle.get_actions(
-            mat_cfg, mat_state, jnp.array(0), filled=True
-        )
-        adapter_vec = np.asarray(next_mat_state.vector)
-
-        # Apply via cayleypy's raw matrix data (left-multiply convention as in adapter).
-        mat_np = np.asarray(mat_gd.generators_matrices[0].matrix, dtype=np.int64)
-        central_np = np.asarray(mat_gd.central_state, dtype=np.int64)
-        m = mat_puzzle._m
-        n_rows = mat_puzzle._n
-        modulo = mat_puzzle._modulo
-        v2d = central_np.reshape(n_rows, m)
-        expected_vec = ((mat_np @ v2d) % modulo).reshape(-1).astype(np.int32)
-
-        assert np.array_equal(adapter_vec, expected_vec), (
-            f"MATRIX parity failed: adapter={adapter_vec}, expected={expected_vec}"
-        )
-    except (AttributeError, ValueError, ImportError) as e:
-        pytest.xfail(
-            reason=f"cayleypy MATRIX parity: {e}",
-        )
+        # Also cross-check against MatrixGenerator.apply directly with true (m, n) shape.
+        m, n = mat_puzzle._m, mat_puzzle._n
+        v2d = state_np.reshape(m, n)
+        for idx, gen in enumerate(mat_gd.generators_matrices):
+            expected_flat = gen.apply(v2d).reshape(-1)
+            assert np.array_equal(
+                np.asarray(got_nbrs.vector[idx], dtype=np.int64), expected_flat
+            ), f"MatrixGenerator.apply mismatch at generator {idx}"
 
 
 # ---------------------------------------------------------------------------

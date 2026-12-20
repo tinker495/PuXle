@@ -1,3 +1,8 @@
+# Author: tinker495.
+# Why: Parameterize benchmark validation by class only so pytest collection
+# never instantiates benchmarks, loads CSV/pickle datasets, or replays paths;
+# run 1-sample validation in Tier 1 and multi-sample sweeps under @pytest.mark.slow.
+
 from __future__ import annotations
 
 import inspect
@@ -7,13 +12,20 @@ import pytest
 
 from puxle.benchmark import Benchmark
 
+_BENCHMARK_CLASSES_WITH_OPTIMAL_PATHS: frozenset[str] = frozenset(
+    {
+        "RubiksCubeDeepCubeABenchmark",
+        "SlidePuzzleDeepCubeA24Benchmark",
+    }
+)
+
 
 def discover_benchmark_classes() -> list[Type[Benchmark]]:
     """Return all benchmark implementations exported by puxle.benchmark."""
     import puxle.benchmark as benchmark_module
 
     benchmark_classes: list[Type[Benchmark]] = []
-    for attr_name in dir(benchmark_module):
+    for attr_name in sorted(dir(benchmark_module)):
         attr = getattr(benchmark_module, attr_name)
         if (
             inspect.isclass(attr)
@@ -31,18 +43,6 @@ def _sample_ids(benchmark: Benchmark, limit: int = 3) -> Sequence[int]:
             f"{benchmark.__class__.__name__} did not return any sample ids."
         )
     return ids[: min(limit, len(ids))]
-
-
-def _benchmark_cases():
-    cases = []
-    for cls in discover_benchmark_classes():
-        instance = cls()
-        ids = _sample_ids(instance, limit=1)
-        first_sample = instance.get_sample(ids[0])
-        has_optimal = bool(first_sample.optimal_action_sequence)
-        label = "optimal" if has_optimal else "state-only"
-        cases.append(pytest.param(cls, has_optimal, id=f"{cls.__name__}[{label}]"))
-    return cases
 
 
 def _assert_sample_valid(benchmark: Benchmark, sample_id: int) -> bool:
@@ -64,17 +64,74 @@ def _assert_sample_valid(benchmark: Benchmark, sample_id: int) -> bool:
     return False
 
 
-@pytest.mark.parametrize("benchmark_cls,has_optimal_paths", _benchmark_cases())
-def test_benchmarks_produce_sane_samples(
-    benchmark_cls: Type[Benchmark], has_optimal_paths: bool
+_SLOW_BENCHMARKS: frozenset[str] = frozenset(
+    {
+        "RubiksCubeSanta444Benchmark",
+        "RubiksCubeSanta555Benchmark",
+        "RubiksCubeSanta666Benchmark",
+        "RubiksCubeSantaRandom444Benchmark",
+        "RubiksCubeSantaRandom555Benchmark",
+        "RubiksCubeSantaRandom666Benchmark",
+        "SlidePuzzleDeepCubeA35Benchmark",
+        "SlidePuzzleDeepCubeA48Benchmark",
+    }
+)
+
+
+def _tier1_benchmark_params():
+    return [
+        pytest.param(
+            cls,
+            id=cls.__name__,
+            marks=pytest.mark.slow if cls.__name__ in _SLOW_BENCHMARKS else (),
+        )
+        for cls in discover_benchmark_classes()
+    ]
+
+
+@pytest.mark.parametrize("benchmark_cls", _tier1_benchmark_params())
+def test_benchmarks_produce_sane_first_sample(
+    benchmark_cls: Type[Benchmark],
+    benchmark_instances,
 ) -> None:
-    benchmark = benchmark_cls()
-    ids = _sample_ids(benchmark)
+    """Author: tinker495.
+
+    Why: Verifies every exported Benchmark loads cleanly and produces a valid
+    first sample (replaying and verifying optimal paths where available) without
+    doing any dataset I/O at pytest collection time.
+    """
+    benchmark = benchmark_instances(benchmark_cls)
+    first_id = _sample_ids(benchmark, limit=1)[0]
+    validated = _assert_sample_valid(benchmark, first_id)
+
+    if benchmark_cls.__name__ in _BENCHMARK_CLASSES_WITH_OPTIMAL_PATHS:
+        assert validated, (
+            f"{benchmark_cls.__name__} was expected to contain optimal paths but none were validated."
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "benchmark_cls",
+    discover_benchmark_classes(),
+    ids=lambda cls: cls.__name__,
+)
+def test_benchmarks_produce_sane_samples(
+    benchmark_cls: Type[Benchmark],
+    benchmark_instances,
+) -> None:
+    """Author: tinker495.
+
+    Why: Exhaustive multi-sample benchmark sweep retained under @pytest.mark.slow
+    for post-merge/nightly verification.
+    """
+    benchmark = benchmark_instances(benchmark_cls)
+    ids = _sample_ids(benchmark, limit=3)
     validated = False
     for sample_id in ids:
         validated = _assert_sample_valid(benchmark, sample_id) or validated
 
-    if has_optimal_paths:
+    if benchmark_cls.__name__ in _BENCHMARK_CLASSES_WITH_OPTIMAL_PATHS:
         assert validated, (
             f"{benchmark_cls.__name__} was expected to contain optimal paths but none were validated."
         )

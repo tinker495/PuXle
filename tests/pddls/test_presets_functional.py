@@ -57,9 +57,17 @@ def _bfs_reaches_goal(env: PDDL, solve_config, initial_state, max_depth: int) ->
         )
 
         # 3. Check for solutions in batch
-        # Flatten neighbors to (Batch*Actions, ...) for solved check
+        # batched_get_neighbours returns (Actions, Batch, ...); transpose to
+        # batch-major (Batch, Actions, ...) before flattening so
+        # `parent_indices = applicable_indices // env.action_size` maps each
+        # transition back to its actual parent state in `batch_depths`.
+        # Author: tinker495.
+        # Why: Fixes (A, B) vs (B, A) parent_indices indexing bug in BFS helper.
+        bm_neighbors = jax.tree_util.tree_map(
+            lambda x: jnp.swapaxes(x, 0, 1), neighbors
+        )
         flat_neighbors = jax.tree_util.tree_map(
-            lambda x: x.reshape((-1,) + x.shape[2:]), neighbors
+            lambda x: x.reshape((-1,) + x.shape[2:]), bm_neighbors
         )
 
         # env.batched_is_solved is pre-jitted
@@ -71,7 +79,7 @@ def _bfs_reaches_goal(env: PDDL, solve_config, initial_state, max_depth: int) ->
         # 4. Filter and process new states on CPU
         # Bulk convert to numpy to avoid repeated device-host transfers
         neighbors_atoms_np = np.array(flat_neighbors.atoms)
-        costs_np = np.array(costs).flatten()
+        costs_np = np.array(jnp.swapaxes(costs, 0, 1)).flatten()
 
         # Filter valid transitions (finite cost)
         applicable_indices = np.where(np.isfinite(costs_np))[0]
@@ -79,7 +87,7 @@ def _bfs_reaches_goal(env: PDDL, solve_config, initial_state, max_depth: int) ->
         if len(applicable_indices) == 0:
             continue
 
-        # Calculate depths for new states
+        # Calculate depths for new states (now batch-major: idx = parent * A + action)
         parent_indices = applicable_indices // env.action_size
         new_depths = np.array(batch_depths)[parent_indices] + 1
 
@@ -150,19 +158,17 @@ def test_presets_bfs_solves_within_bounds(domain, problem, max_depth):
         ("gripper", "gr-S-01"),
     ],
 )
-def test_presets_jit_and_batch(domain, problem):
-    env = PDDL(domain, problem)
+def test_presets_jit_and_batch(pddl_s01_presets, domain, problem):
+    env = pddl_s01_presets[(domain, problem)]
     rng = jax.random.PRNGKey(42)
     solve_config, initial_state = env.get_inits(rng)
 
-    # JIT single
-    jitted_get_neighbours = jax.jit(env.get_neighbours)
-    neighbors, costs = jitted_get_neighbours(solve_config, initial_state, filled=True)
+    # JIT single (already pre-jitted on Puzzle)
+    neighbors, costs = env.get_neighbours(solve_config, initial_state, filled=True)
     assert neighbors is not None and costs is not None
     assert len(costs) == env.action_size
 
-    jitted_is_solved = jax.jit(env.is_solved)
-    solved = jitted_is_solved(solve_config, initial_state)
+    solved = env.is_solved(solve_config, initial_state)
     assert isinstance(solved, (bool, jnp.bool_)) or (
         hasattr(solved, "dtype") and solved.dtype == jnp.bool_
     )
@@ -188,33 +194,37 @@ def test_presets_jit_and_batch(domain, problem):
     assert batched_costs.shape[1] == 4
 
 
+# Author: tinker495.
+# Why: Keep lightweight *-S-01 presets in Tier 1 CPU PR CI and mark larger
+# *-S-02..04 presets slow so PR CI stays under 60s while nightly/post-merge
+# validates every preset scale.
 @pytest.mark.parametrize(
     "domain, problem",
     [
         ("blocksworld", "bw-S-01"),
-        ("blocksworld", "bw-S-02"),
-        ("blocksworld", "bw-S-03"),
-        ("blocksworld", "bw-S-04"),
+        pytest.param("blocksworld", "bw-S-02", marks=pytest.mark.slow),
+        pytest.param("blocksworld", "bw-S-03", marks=pytest.mark.slow),
+        pytest.param("blocksworld", "bw-S-04", marks=pytest.mark.slow),
         ("gripper", "gr-S-01"),
-        ("gripper", "gr-S-02"),
-        ("gripper", "gr-S-03"),
-        ("gripper", "gr-S-04"),
+        pytest.param("gripper", "gr-S-02", marks=pytest.mark.slow),
+        pytest.param("gripper", "gr-S-03", marks=pytest.mark.slow),
+        pytest.param("gripper", "gr-S-04", marks=pytest.mark.slow),
         ("logistics", "lg-S-01"),
-        ("logistics", "lg-S-02"),
-        ("logistics", "lg-S-03"),
-        ("logistics", "lg-S-04"),
+        pytest.param("logistics", "lg-S-02", marks=pytest.mark.slow),
+        pytest.param("logistics", "lg-S-03", marks=pytest.mark.slow),
+        pytest.param("logistics", "lg-S-04", marks=pytest.mark.slow),
         ("rovers", "rv-S-01"),
-        ("rovers", "rv-S-02"),
-        ("rovers", "rv-S-03"),
-        ("rovers", "rv-S-04"),
+        pytest.param("rovers", "rv-S-02", marks=pytest.mark.slow),
+        pytest.param("rovers", "rv-S-03", marks=pytest.mark.slow),
+        pytest.param("rovers", "rv-S-04", marks=pytest.mark.slow),
         ("satellite", "st-S-01"),
-        ("satellite", "st-S-02"),
-        ("satellite", "st-S-03"),
-        ("satellite", "st-S-04"),
+        pytest.param("satellite", "st-S-02", marks=pytest.mark.slow),
+        pytest.param("satellite", "st-S-03", marks=pytest.mark.slow),
+        pytest.param("satellite", "st-S-04", marks=pytest.mark.slow),
     ],
 )
-def test_initial_state_not_solved(domain, problem):
-    env = PDDL(domain, problem)
+def test_initial_state_not_solved(pddl_s01_presets, domain, problem):
+    env = pddl_s01_presets.get((domain, problem)) or PDDL(domain, problem)
     solve_config, initial_state = env.get_inits(jax.random.PRNGKey(0))
 
     assert not bool(env.is_solved(solve_config, initial_state)), (
@@ -232,8 +242,8 @@ def test_initial_state_not_solved(domain, problem):
         ("satellite", "st-S-01"),
     ],
 )
-def test_random_states_not_mostly_solved(domain, problem):
-    env = PDDL(domain, problem)
+def test_random_states_not_mostly_solved(pddl_s01_presets, domain, problem):
+    env = pddl_s01_presets[(domain, problem)]
     solve_config = env.get_solve_config()
 
     # Goals should be non-empty; otherwise any state would be trivially solved

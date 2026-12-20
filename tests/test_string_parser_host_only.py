@@ -1,21 +1,24 @@
-"""String and image parsers must render on the host.
+# Author: tinker495.
+# Why: String and image parsers must render on the host without implicit
+# device-to-host synchronization. Uses session-scoped small fixtures (including
+# a torch-free CayleyPuzzle stub) so every exported puzzle family is tested with
+# zero skips and minimal JIT overhead.
 
-Every parser walks its board element by element in Python. If it does so over a
-device array, each element read costs a device synchronisation — one 23x23 maze
-state took 1.2 s to render, so a 79-step solution path spent ~97 s in the
-terminal visualiser alone.
-
-`jax.transfer_guard("disallow")` rejects implicit transfers while still allowing
-an explicit `jax.device_get`, so it fails exactly on the per-element pattern and
-passes on "copy the struct to the host once, then use numpy".
-"""
+from __future__ import annotations
 
 import jax
-import jax.numpy as jnp
 import pytest
 
 import puxle.puzzles
 from puxle.core.puzzle_base import Puzzle
+
+_SMALL_VARIANT_KWARGS: dict[str, dict[str, object]] = {
+    "LightsOutRandom": {"size": 3, "initial_shuffle": 4},
+    "RubiksCubeRandom": {"size": 2, "initial_shuffle": 4},
+    "SlidePuzzleHard": {"size": 3},
+    "SlidePuzzleRandom": {"size": 3},
+    "SokobanHard": {},
+}
 
 
 def _puzzle_classes():
@@ -28,45 +31,37 @@ def _puzzle_classes():
     ]
 
 
-def _instantiate_puzzle(puzzle_class: type[Puzzle]) -> Puzzle:
-    if puzzle_class is puxle.puzzles.CayleyPuzzle:
-        pytest.importorskip("cayleypy")
-        # Author: tinker495 — CayleyPuzzle requires a graph target; verify host-only
-        # rendering via CayleyPresets rather than skipping coverage.
-        from puxle import CayleyPresets
+@pytest.fixture(scope="module")
+def host_parser_puzzles(
+    small_default_ctor_puzzles, cayley_perm_small, pddl_small, world_model_small
+):
+    """Author: tinker495.
 
-        return puzzle_class(**CayleyPresets.PANCAKE_7)
-    if puzzle_class is puxle.puzzles.PDDL:
-        # Author: tinker495 — PDDL requires (domain, problem); verify host-only
-        # rendering via PDDLPresets rather than skipping coverage.
-        from puxle import PDDLPresets
-
-        return puzzle_class(**PDDLPresets.BLOCKSWORLD_S01)
-    if puzzle_class is puxle.puzzles.WorldModelPuzzle:
-        # Author: tinker495 — WorldModelPuzzle requires checkpoint/dataset config;
-        # instantiate an offline tiny subclass to verify host-only string parsing.
-        class _TinyWorldModel(puzzle_class):
-            def data_init(self):
-                self.inits = jnp.zeros((1, 2), dtype=jnp.uint8)
-                self.targets = self.inits
-                self.init_state_size = 1
-
-        return _TinyWorldModel(
-            data_path="unused",
-            data_shape=(2,),
-            latent_shape=(8,),
-            action_size=2,
-            init_params=True,
-            str_parse_img=False,
-        )
-    return puzzle_class()
+    Why: Caches one small instance per exported Puzzle class so string and
+    image parser tests share instances without re-JITting or skipping CayleyPuzzle.
+    """
+    cache: dict[type[Puzzle], Puzzle] = {}
+    for cls in _puzzle_classes():
+        name = cls.__name__
+        if name in small_default_ctor_puzzles:
+            cache[cls] = small_default_ctor_puzzles[name]
+        elif cls is puxle.puzzles.CayleyPuzzle:
+            cache[cls] = cayley_perm_small
+        elif cls is puxle.puzzles.PDDL:
+            cache[cls] = pddl_small
+        elif cls is puxle.puzzles.WorldModelPuzzle:
+            cache[cls] = world_model_small
+        else:
+            cache[cls] = cls(**_SMALL_VARIANT_KWARGS.get(name, {}))
+    return cache
 
 
 @pytest.mark.parametrize(
     "puzzle_class", _puzzle_classes(), ids=lambda cls: cls.__name__
 )
-def test_string_parser_does_not_touch_the_device(puzzle_class):
-    puzzle = _instantiate_puzzle(puzzle_class)
+def test_string_parser_does_not_touch_the_device(host_parser_puzzles, puzzle_class):
+    """Author: tinker495. Why: Guard state.str against implicit device transfers."""
+    puzzle = host_parser_puzzles[puzzle_class]
     solve_config, state = puzzle.get_inits(jax.random.PRNGKey(42))
 
     with jax.transfer_guard("disallow"):
@@ -80,14 +75,14 @@ def test_string_parser_does_not_touch_the_device(puzzle_class):
     [cls for cls in _puzzle_classes() if cls is not puxle.puzzles.WorldModelPuzzle],
     ids=lambda cls: cls.__name__,
 )
-def test_img_parser_does_not_touch_the_device(puzzle_class):
+def test_img_parser_does_not_touch_the_device(host_parser_puzzles, puzzle_class):
     """Author: tinker495.
 
     Why: Verifies that ``attach_state_renderer`` copies inputs to host before
     invoking ``get_img_parser()`` so ``state.img(solve_config=...)`` triggers
     zero implicit host/device transfers across all host-rendered puzzles.
     """
-    puzzle = _instantiate_puzzle(puzzle_class)
+    puzzle = host_parser_puzzles[puzzle_class]
     solve_config, state = puzzle.get_inits(jax.random.PRNGKey(42))
 
     with jax.transfer_guard("disallow"):

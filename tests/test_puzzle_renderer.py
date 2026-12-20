@@ -178,84 +178,47 @@ def test_migrated_puzzle_modules_do_not_import_cv2_backend():
         assert "puxle.render.backends" not in source
 
 
-def test_migrated_puzzle_imgfuncs_produce_valid_images():
-    """End-to-end smoke for the migrated puzzles' ``get_img_parser`` results."""
-    import jax
+def test_migrated_puzzle_imgfuncs_produce_valid_images(
+    small_native_puzzles, rubikscube3_qtm
+):
+    """Author: tinker495.
 
-    from puxle.puzzles.dotknot import DotKnot
-    from puxle.puzzles.hanoi import TowerOfHanoi
-    from puxle.puzzles.lightsout import LightsOut
-    from puxle.puzzles.maze import Maze
-    from puxle.puzzles.pancake import PancakeSorting
-    from puxle.puzzles.rubikscube import RubiksCube
-    from puxle.puzzles.slidepuzzle import SlidePuzzle
-    from puxle.puzzles.topspin import TopSpin
-    from puxle.puzzles.tsp import TSP
-
+    Why: Reuses session-scoped small native puzzles to verify every migrated
+    puzzle's cv2 img_parser renders a valid uint8 RGB image.
+    """
     key = jax.random.PRNGKey(0)
-
-    sp = SlidePuzzle(size=3)
-    sp_sc, sp_state = sp.get_inits(key)
-    sp_img = sp.get_img_parser()(sp_state)
-    assert sp_img.ndim == 3 and sp_img.shape[-1] == 3 and sp_img.dtype == np.uint8
-
-    lo = LightsOut(size=3, initial_shuffle=2)
-    lo_sc, lo_state = lo.get_inits(key)
-    lo_img = lo.get_img_parser()(lo_state)
-    assert lo_img.ndim == 3 and lo_img.shape[-1] == 3 and lo_img.dtype == np.uint8
-
-    mz = Maze(size=11)
-    mz_sc, mz_state = mz.get_inits(key)
-    mz_img = mz.get_img_parser()(mz_state, solve_config=mz_sc)
-    assert mz_img.ndim == 3 and mz_img.shape[-1] == 3 and mz_img.dtype == np.uint8
-
-    dk = DotKnot()
-    dk_sc, dk_state = dk.get_inits(key)
-    dk_img = dk.get_img_parser()(dk_state)
-    assert dk_img.ndim == 3 and dk_img.shape[-1] == 3 and dk_img.dtype == np.uint8
-
-    th = TowerOfHanoi()
-    th_sc, th_state = th.get_inits(key)
-    th_img = th.get_img_parser()(th_state)
-    assert th_img.ndim == 3 and th_img.shape[-1] == 3 and th_img.dtype == np.uint8
-
-    pc = PancakeSorting()
-    pc_sc, pc_state = pc.get_inits(key)
-    pc_img = pc.get_img_parser()(pc_state)
-    assert pc_img.ndim == 3 and pc_img.shape[-1] == 3 and pc_img.dtype == np.uint8
-
-    ts = TopSpin()
-    ts_sc, ts_state = ts.get_inits(key)
-    ts_img = ts.get_img_parser()(ts_state)
-    assert ts_img.ndim == 3 and ts_img.shape[-1] == 3 and ts_img.dtype == np.uint8
-
-    tsp = TSP()
-    tsp_sc, tsp_state = tsp.get_inits(key)
-    tsp_img = tsp.get_img_parser()(tsp_state, solve_config=tsp_sc)
-    assert tsp_img.ndim == 3 and tsp_img.shape[-1] == 3 and tsp_img.dtype == np.uint8
-
-    rc = RubiksCube(size=3)
-    rc_sc, rc_state = rc.get_inits(key)
-    rc_img = rc.get_img_parser()(rc_state)
-    assert rc_img.ndim == 3 and rc_img.shape[-1] == 3 and rc_img.dtype == np.uint8
+    needs_solve_config = {"Maze", "TSP"}
+    puzzles = [
+        ("SlidePuzzle", small_native_puzzles["SlidePuzzle"]),
+        ("LightsOut", small_native_puzzles["LightsOut"]),
+        ("Maze", small_native_puzzles["Maze"]),
+        ("DotKnot", small_native_puzzles["DotKnot"]),
+        ("TowerOfHanoi", small_native_puzzles["TowerOfHanoi"]),
+        ("PancakeSorting", small_native_puzzles["PancakeSorting"]),
+        ("TopSpin", small_native_puzzles["TopSpin"]),
+        ("TSP", small_native_puzzles["TSP"]),
+        ("RubiksCube", rubikscube3_qtm),
+    ]
+    for name, puzzle in puzzles:
+        sc, state = puzzle.get_inits(key)
+        kwargs = {"solve_config": sc} if name in needs_solve_config else {}
+        img = puzzle.get_img_parser()(state, **kwargs)
+        assert img.ndim == 3 and img.shape[-1] == 3 and img.dtype == np.uint8, name
 
 
-def test_dotknot_solve_config_img_raises_not_implemented():
+def test_dotknot_solve_config_img_raises_not_implemented(dotknot_small):
     """Author: tinker495.
 
     Why: Regression test ensuring ``DotKnot.SolveConfig.img()`` inherits
     ``Puzzle.get_solve_config_img_parser`` and raises ``NotImplementedError``
     instead of returning ``None``.
     """
-    from puxle.puzzles.dotknot import DotKnot
-
-    dk = DotKnot()
-    sc, _ = dk.get_inits(jax.random.PRNGKey(0))
+    sc, _ = dotknot_small.get_inits(jax.random.PRNGKey(0))
     with pytest.raises(NotImplementedError):
         sc.img()
 
 
-def test_sokoban_hindsight_transform_and_unexpected_cell_render():
+def test_sokoban_hindsight_transform_and_unexpected_cell_render(sokoban_small):
     """Author: tinker495.
 
     Why: Regression test verifying ``Sokoban.hindsight_transform`` accepts the
@@ -264,7 +227,7 @@ def test_sokoban_hindsight_transform_and_unexpected_cell_render():
     """
     from puxle.puzzles.sokoban import Sokoban
 
-    puzzle = Sokoban()
+    puzzle = sokoban_small
     sc, state = puzzle.get_inits(jax.random.PRNGKey(0))
     updated_sc = puzzle.hindsight_transform(solve_config=sc, states=state)
     assert bool(puzzle.is_solved(updated_sc, state))

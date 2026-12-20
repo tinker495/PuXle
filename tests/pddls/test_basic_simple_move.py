@@ -1,23 +1,15 @@
-from pathlib import Path
-
 import jax
 import jax.numpy as jnp
 import pytest
-
-from puxle.puzzles.adapters.pddl import PDDL
-
-DATA_DIR = Path(__file__).resolve().parents[1] / "pddl_data" / "simple_move"
-DOMAIN = DATA_DIR / "domain.pddl"
-PROBLEM = DATA_DIR / "problem.pddl"
 
 
 class TestPDDLWrapper:
     """Test suite for PDDL wrapper functionality."""
 
     @pytest.fixture
-    def puzzle(self):
-        """Create a PDDL puzzle instance for testing."""
-        return PDDL(str(DOMAIN), str(PROBLEM))
+    def puzzle(self, pddl_small):
+        """Author: tinker495. Why: Reuse session-scoped simple_move PDDL fixture."""
+        return pddl_small
 
     @pytest.fixture
     def rng_key(self):
@@ -299,25 +291,24 @@ class TestPDDLWrapper:
         )
 
     def test_image_parser(self, puzzle, rng_key):
-        """Test image parser functionality."""
+        """Author: tinker495.
+
+        Why: Verifies PDDL get_img_parser() and State.img() render a valid
+        3-channel uint8 RGB image without swallowing errors via pytest.skip.
+        """
         solve_config, initial_state = puzzle.get_inits(rng_key)
 
-        try:
-            # Test state image
-            state_image = puzzle.State.img(initial_state)
-            assert state_image is not None
-            assert hasattr(state_image, "shape")
-            assert len(state_image.shape) == 3  # height, width, channels
+        state_image = initial_state.img(solve_config=solve_config)
+        assert state_image is not None
+        assert state_image.ndim == 3 and state_image.shape[2] == 3
 
-            # Test solve config image
-            solve_config_image = puzzle.SolveConfig.img(solve_config)
-            assert solve_config_image is not None
-            assert hasattr(solve_config_image, "shape")
-            assert len(solve_config_image.shape) == 3  # height, width, channels
+        raw_image = puzzle.get_img_parser()(initial_state, solve_config=solve_config)
+        assert raw_image is not None
+        assert raw_image.ndim == 3 and raw_image.shape[2] == 3
 
-        except Exception as e:
-            # Image parsing might not be implemented for all puzzles
-            pytest.skip(f"Image parser not fully implemented: {e}")
+        solve_config_image = solve_config.img()
+        assert solve_config_image is not None
+        assert solve_config_image.ndim == 3 and solve_config_image.shape[2] == 3
 
     def test_inverse_actions(self, puzzle, rng_key):
         """Test inverse action functionality."""
@@ -331,39 +322,42 @@ class TestPDDLWrapper:
             puzzle.get_inverse_neighbours(solve_config, initial_state, filled=True)
 
     def test_solution_path(self, puzzle, rng_key):
-        """Test that a solution path exists from initial to goal."""
+        """Author: tinker495.
+
+        Why: Verifies simple_move reaches its goal `(at loc3)` via BFS and
+        strictly asserts `path_found` rather than allowing unsolved states to pass.
+        """
+        from collections import deque
+
         solve_config, initial_state = puzzle.get_inits(rng_key)
 
-        # Find a path from initial state to goal
-        current_state = initial_state
-        max_steps = 10  # Prevent infinite loops
+        queue = deque([(initial_state, 0)])
+        visited = {bytes(initial_state.atoms.tobytes())}
+        max_steps = 10
         path_found = False
+        goal_state = None
 
-        for step in range(max_steps):
-            if puzzle.is_solved(solve_config, current_state):
+        while queue:
+            current_state, depth = queue.popleft()
+            if bool(puzzle.is_solved(solve_config, current_state)):
                 path_found = True
+                goal_state = current_state
                 break
+            if depth >= max_steps:
+                continue
 
             neighbors, costs = puzzle.get_neighbours(
                 solve_config, current_state, filled=True
             )
-            applicable = jnp.isfinite(costs)
+            for idx in jnp.where(jnp.isfinite(costs))[0].tolist():
+                next_state = jax.tree_util.tree_map(lambda x: x[idx], neighbors)
+                key_bytes = bytes(next_state.atoms.tobytes())
+                if key_bytes not in visited:
+                    visited.add(key_bytes)
+                    queue.append((next_state, depth + 1))
 
-            if not jnp.any(applicable):
-                break  # No more applicable actions
-
-            # Take first applicable action
-            action_idx = jnp.where(applicable)[0]
-            current_state = neighbors[action_idx]
-
-        # Check if we found a path or if the puzzle is solvable
-        # For this simple domain, we should be able to reach the goal
-        # If not, at least verify that some progress was made
-        if not path_found:
-            # Check if we made any progress (state changed from initial)
-            assert current_state != initial_state, (
-                "No progress made in solving the puzzle"
-            )
-            print(
-                f"Warning: Goal not reached in {max_steps} steps, but progress was made"
-            )
+        assert path_found, "Expected simple_move to reach goal within 10 steps"
+        assert goal_state is not None and bool(
+            puzzle.is_solved(solve_config, goal_state)
+        )
+        assert "(at loc3)" in puzzle.state_to_atom_set(goal_state)
