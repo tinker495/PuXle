@@ -338,3 +338,385 @@ def test_hindsight_assertion_on_fixed_target(rubikscube_small):
             key=key,
             non_backtracking_steps=1,
         )
+
+
+def _assert_chain_trajectory_replay_oracle(
+    puzzle, wrapped, *, include_solved_states: bool
+) -> None:
+    """Independent step-by-step replay oracle for flattened chain trajectories."""
+    n = int(wrapped.actions.shape[0])
+    parents = np.asarray(wrapped.parent_indices)
+    actions = np.asarray(wrapped.actions)
+    action_costs = np.asarray(wrapped.action_costs)
+    move_costs = np.asarray(wrapped.move_costs)
+    move_costs_tm1 = np.asarray(wrapped.move_costs_tm1)
+
+    assert np.all(np.isfinite(move_costs)) and np.all(move_costs >= 0.0)
+    assert np.all(np.isfinite(move_costs_tm1)) and np.all(move_costs_tm1 >= 0.0)
+    assert np.all(np.isfinite(action_costs)) and np.all(action_costs >= 0.0)
+    np.testing.assert_allclose(move_costs - move_costs_tm1, action_costs, atol=1e-5)
+
+    for row in range(n):
+        sc_t = jax.tree_util.tree_map(lambda x, idx=row: x[idx], wrapped.solve_configs)
+        st_t = jax.tree_util.tree_map(lambda x, idx=row: x[idx], wrapped.states)
+        parent = int(parents[row])
+        if parent >= 0:
+            next_s, step_c = puzzle.get_actions(
+                sc_t, st_t, jnp.asarray(int(actions[row]), dtype=jnp.int32), filled=True
+            )
+            parent_st = jax.tree_util.tree_map(
+                lambda x, idx=parent: x[idx], wrapped.states
+            )
+            _assert_tree_equal(next_s, parent_st)
+            assert np.isfinite(float(step_c))
+            assert np.isclose(float(step_c), float(action_costs[row]), atol=1e-5)
+            assert np.isclose(
+                float(move_costs[row]),
+                float(move_costs[parent]) + float(action_costs[row]),
+                atol=1e-5,
+            )
+            assert np.isclose(
+                float(move_costs_tm1[row]), float(move_costs[parent]), atol=1e-5
+            )
+        else:
+            assert float(move_costs_tm1[row]) == 0.0
+            if include_solved_states:
+                assert bool(puzzle.is_solved(sc_t, st_t))
+                assert float(move_costs[row]) == 0.0
+                assert float(action_costs[row]) == 0.0
+            else:
+                next_s, step_c = puzzle.get_actions(
+                    sc_t,
+                    st_t,
+                    jnp.asarray(int(actions[row]), dtype=jnp.int32),
+                    filled=True,
+                )
+                assert bool(puzzle.is_solved(sc_t, next_s))
+                assert np.isclose(float(step_c), float(action_costs[row]), atol=1e-5)
+                assert np.isclose(
+                    float(move_costs[row]), float(action_costs[row]), atol=1e-5
+                )
+
+
+@pytest.mark.parametrize("puzzle_key", ["SlidePuzzle", "Maze"])
+@pytest.mark.parametrize("include_solved_states", [False, True])
+def test_target_shuffled_path_step_replay_oracle(
+    small_native_puzzles, puzzle_key: str, include_solved_states: bool
+) -> None:
+    """Author: tinker495.
+
+    Why: Independent replay regression test for EC4 verifying
+    create_target_shuffled_path aligns actions, action_costs, move_costs, and
+    move_costs_tm1 1-to-1 with states and parent_indices under both
+    include_solved_states=False and include_solved_states=True.
+    """
+    puzzle = small_native_puzzles[puzzle_key]
+    wrapped = create_target_shuffled_path(
+        puzzle,
+        k_max=4,
+        shuffle_parallel=2,
+        include_solved_states=include_solved_states,
+        key=jax.random.PRNGKey(17),
+        non_backtracking_steps=1,
+    )
+    _assert_chain_trajectory_replay_oracle(
+        puzzle, wrapped, include_solved_states=include_solved_states
+    )
+
+
+@pytest.mark.parametrize("puzzle_key", ["SlidePuzzleRandom", "Maze"])
+@pytest.mark.parametrize("include_solved_states", [False, True])
+def test_hindsight_target_shuffled_path_step_replay_oracle(
+    small_default_ctor_puzzles, puzzle_key: str, include_solved_states: bool
+) -> None:
+    """Author: tinker495.
+
+    Why: Independent replay regression test for EC4 catching the
+    create_hindsight_target_shuffled_path move_costs variable-aliasing and
+    move_costs_tm1 reversal bugs so move_costs_tm1[t] == move_costs[parent] >= 0
+    and every non-terminal action replays exactly to states[parent].
+    """
+    puzzle = small_default_ctor_puzzles[puzzle_key]
+    wrapped = create_hindsight_target_shuffled_path(
+        puzzle,
+        k_max=4,
+        shuffle_parallel=2,
+        include_solved_states=include_solved_states,
+        key=jax.random.PRNGKey(23),
+        non_backtracking_steps=1,
+    )
+    _assert_chain_trajectory_replay_oracle(
+        puzzle, wrapped, include_solved_states=include_solved_states
+    )
+
+
+@pytest.mark.parametrize("include_solved_states", [False, True])
+def test_hindsight_triangular_shuffled_path_step_replay_oracle(
+    maze_small, include_solved_states: bool
+) -> None:
+    """Author: tinker495.
+
+    Why: Independent replay regression test for EC4 verifying
+    create_hindsight_target_triangular_shuffled_path produces non-negative
+    move_costs_tm1 == move_costs - action_costs and valid finite first-step
+    actions that solve 1-step pairs under the hindsight goal.
+    """
+    puzzle = maze_small
+    wrapped = create_hindsight_target_triangular_shuffled_path(
+        puzzle,
+        k_max=4,
+        shuffle_parallel=2,
+        include_solved_states=include_solved_states,
+        key=jax.random.PRNGKey(31),
+        non_backtracking_steps=1,
+    )
+    steps = np.asarray(wrapped.step_indices)
+    actions = np.asarray(wrapped.actions)
+    action_costs = np.asarray(wrapped.action_costs)
+    move_costs = np.asarray(wrapped.move_costs)
+    move_costs_tm1 = np.asarray(wrapped.move_costs_tm1)
+
+    assert np.all(np.isfinite(move_costs)) and np.all(move_costs >= 0.0)
+    assert np.all(np.isfinite(move_costs_tm1)) and np.all(move_costs_tm1 >= 0.0)
+    assert np.all(np.isfinite(action_costs)) and np.all(action_costs >= 0.0)
+    np.testing.assert_allclose(move_costs - move_costs_tm1, action_costs, atol=1e-5)
+
+    for row in range(len(steps)):
+        sc_t = jax.tree_util.tree_map(lambda x, idx=row: x[idx], wrapped.solve_configs)
+        st_t = jax.tree_util.tree_map(lambda x, idx=row: x[idx], wrapped.states)
+        if int(steps[row]) == 0:
+            assert include_solved_states
+            assert bool(puzzle.is_solved(sc_t, st_t))
+            assert float(move_costs[row]) == 0.0
+            assert float(move_costs_tm1[row]) == 0.0
+            assert float(action_costs[row]) == 0.0
+        else:
+            next_s, step_c = puzzle.get_actions(
+                sc_t, st_t, jnp.asarray(int(actions[row]), dtype=jnp.int32), filled=True
+            )
+            assert np.isfinite(float(step_c))
+            assert np.isclose(float(step_c), float(action_costs[row]), atol=1e-5)
+            if int(steps[row]) == 1:
+                assert bool(puzzle.is_solved(sc_t, next_s))
+
+
+def test_weighted_chain_trajectory_cost_alignment_non_unit_edges() -> None:
+    """Author: tinker495.
+
+    Why: Uses distinct non-unit edge costs (2.0, 5.0, 11.0) on a minimal
+    directed chain so off-by-one shifts in action_costs, move_costs, or
+    move_costs_tm1 cannot be masked by uniform 1.0 step costs.
+    """
+    from xtructure import FieldDescriptor, Xtructurable
+
+    from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+
+    edge_costs = jnp.array([2.0, 5.0, 11.0, 17.0], dtype=jnp.float32)
+
+    class _WeightedChainPuzzle(Puzzle):
+        action_size = 2
+
+        @property
+        def fixed_target(self) -> bool:
+            return False
+
+        def export_metadata(self) -> PuzzleMetadata:
+            return PuzzleMetadata("WeightedChain", self.action_size, {})
+
+        def define_state_class(self):
+            class State(Xtructurable):
+                pos: FieldDescriptor.scalar(dtype=jnp.int32)
+
+            return State
+
+        def get_solve_config(self, key=None, data=None):
+            return self.SolveConfig(
+                InstanceContext=self.InstanceContext(),
+                GoalSpec=self.State(pos=jnp.int32(3)),
+            )
+
+        def get_initial_state(self, solve_config, key=None, data=None):
+            return self.State(pos=jnp.int32(0))
+
+        def _apply(self, solve_config, state, action):
+            # Action 0 advances pos -> pos+1 with unique weight edge_costs[pos];
+            # Action 1 is always invalid (+inf).
+            can_step = (action == 0) & (state.pos < 3)
+            next_pos = jnp.where(can_step, state.pos + 1, state.pos)
+            cost = jnp.where(
+                can_step, edge_costs[jnp.clip(state.pos, 0, 3)], jnp.float32(jnp.inf)
+            )
+            return self.State(pos=next_pos), cost
+
+        def get_string_parser(self):
+            return lambda state, **kwargs: str(int(state.pos))
+
+        def get_img_parser(self):
+            return lambda state, **kwargs: np.zeros((2, 2, 3), dtype=np.uint8)
+
+    puzzle = _WeightedChainPuzzle()
+    for include_solved in (False, True):
+        wrapped = create_hindsight_target_shuffled_path(
+            puzzle,
+            k_max=3,
+            shuffle_parallel=1,
+            include_solved_states=include_solved,
+            key=jax.random.PRNGKey(0),
+            non_backtracking_steps=1,
+        )
+        _assert_chain_trajectory_replay_oracle(
+            puzzle, wrapped, include_solved_states=include_solved
+        )
+        if include_solved:
+            np.testing.assert_allclose(
+                np.asarray(wrapped.move_costs), [0.0, 11.0, 16.0], atol=1e-5
+            )
+            np.testing.assert_allclose(
+                np.asarray(wrapped.move_costs_tm1), [0.0, 0.0, 11.0], atol=1e-5
+            )
+            np.testing.assert_allclose(
+                np.asarray(wrapped.action_costs), [0.0, 11.0, 5.0], atol=1e-5
+            )
+        else:
+            np.testing.assert_allclose(
+                np.asarray(wrapped.move_costs), [11.0, 16.0, 18.0], atol=1e-5
+            )
+            np.testing.assert_allclose(
+                np.asarray(wrapped.move_costs_tm1), [0.0, 11.0, 16.0], atol=1e-5
+            )
+            np.testing.assert_allclose(
+                np.asarray(wrapped.action_costs), [11.0, 5.0, 2.0], atol=1e-5
+            )
+
+
+def test_get_shuffled_state_filters_inf_cost_dummy_moves() -> None:
+    """Author: tinker495.
+
+    Why: Regression test for EC15 verifying _get_shuffled_state filters
+    jnp.isfinite(costs) in both irreversible and reversible branches (and on
+    isolated states with zero finite moves) so invalid inf-cost moves never
+    enter corrupted dummy states or mask valid backtracking escapes.
+    """
+    from xtructure import FieldDescriptor, Xtructurable
+
+    from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+
+    class _DummyInfIrreversiblePuzzle(Puzzle):
+        action_size = 4
+
+        def export_metadata(self) -> PuzzleMetadata:
+            return PuzzleMetadata("DummyInfIrrev", self.action_size, {})
+
+        def define_state_class(self):
+            class State(Xtructurable):
+                pos: FieldDescriptor.scalar(dtype=jnp.int32)
+
+            return State
+
+        def get_solve_config(self, key=None, data=None):
+            return self.SolveConfig(
+                InstanceContext=self.InstanceContext(),
+                GoalSpec=self.State(pos=jnp.int32(0)),
+            )
+
+        def get_initial_state(self, solve_config, key=None, data=None):
+            return self.State(pos=jnp.int32(0))
+
+        # Custom get_actions override (like PDDL) that returns a corrupted dummy
+        # state (pos=99) whenever cost is +inf.
+        def get_actions(self, solve_config, state, action, filled=True):
+            is_valid = filled & (action == 0)
+            next_pos = jnp.where(is_valid, 1 - state.pos, jnp.int32(99))
+            cost = jnp.where(is_valid, jnp.float32(1.0), jnp.float32(jnp.inf))
+            return self.State(pos=next_pos), cost
+
+        def get_string_parser(self):
+            return lambda state, **kwargs: str(int(state.pos))
+
+        def get_img_parser(self):
+            return lambda state, **kwargs: np.zeros((2, 2, 3), dtype=np.uint8)
+
+    class _DummyInfReversiblePuzzle(Puzzle):
+        action_size = 3
+
+        @property
+        def inverse_action_map(self):
+            return jnp.array([1, 0, 2], dtype=jnp.int32)
+
+        def export_metadata(self) -> PuzzleMetadata:
+            return PuzzleMetadata("DummyInfRev", self.action_size, {})
+
+        def define_state_class(self):
+            class State(Xtructurable):
+                pos: FieldDescriptor.scalar(dtype=jnp.int32)
+
+            return State
+
+        def get_solve_config(self, key=None, data=None):
+            return self.SolveConfig(
+                InstanceContext=self.InstanceContext(),
+                GoalSpec=self.State(pos=jnp.int32(0)),
+            )
+
+        def get_initial_state(self, solve_config, key=None, data=None):
+            return self.State(pos=jnp.int32(0))
+
+        # Dead-end pair: action 0 moves 0->1 (inf from 1), action 1 moves 1->0
+        # (inf from 0), action 2 is always inf returning corrupted dummy state 99.
+        def get_actions(self, solve_config, state, action, filled=True):
+            valid_0 = filled & (action == 0) & (state.pos == 0)
+            valid_1 = filled & (action == 1) & (state.pos == 1)
+            is_valid = valid_0 | valid_1
+            next_pos = jnp.where(
+                valid_0,
+                jnp.int32(1),
+                jnp.where(valid_1, jnp.int32(0), jnp.int32(99)),
+            )
+            cost = jnp.where(is_valid, jnp.float32(1.0), jnp.float32(jnp.inf))
+            return self.State(pos=next_pos), cost
+
+        def get_string_parser(self):
+            return lambda state, **kwargs: str(int(state.pos))
+
+        def get_img_parser(self):
+            return lambda state, **kwargs: np.zeros((2, 2, 3), dtype=np.uint8)
+
+    class _AllInfIsolatedPuzzle(_DummyInfIrreversiblePuzzle):
+        def get_actions(self, solve_config, state, action, filled=True):
+            return self.State(pos=jnp.int32(99)), jnp.float32(jnp.inf)
+
+    irrev = _DummyInfIrreversiblePuzzle()
+    rev = _DummyInfReversiblePuzzle()
+    isolated = _AllInfIsolatedPuzzle()
+
+    irrev_run = jax.jit(
+        jax.vmap(
+            lambda k: irrev._get_shuffled_state(
+                irrev.get_solve_config(k), irrev.State(pos=jnp.int32(0)), k, 8
+            )
+        )
+    )
+    rev_run = jax.jit(
+        jax.vmap(
+            lambda k: rev._get_shuffled_state(
+                rev.get_solve_config(k), rev.State(pos=jnp.int32(0)), k, 8
+            )
+        )
+    )
+    seed_keys = jax.random.split(jax.random.PRNGKey(0), 6)
+    irrev_positions = np.asarray(irrev_run(seed_keys).pos)
+    rev_positions = np.asarray(rev_run(seed_keys).pos)
+    assert np.all(np.isin(irrev_positions, [0, 1])), (
+        f"Irreversible scramble accepted inf-cost dummy state: {irrev_positions}"
+    )
+    assert np.all(np.isin(rev_positions, [0, 1])), (
+        f"Reversible scramble accepted inf-cost dummy state: {rev_positions}"
+    )
+
+    iso_sc = isolated.get_solve_config(jax.random.PRNGKey(0))
+    iso_out = isolated._get_shuffled_state(
+        iso_sc, isolated.State(pos=jnp.int32(0)), jax.random.PRNGKey(0), num_shuffle=4
+    )
+    assert int(iso_out.pos) == 0, (
+        f"Isolated state must stay unchanged when all moves are inf, got {int(iso_out.pos)}"
+    )

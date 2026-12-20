@@ -224,3 +224,123 @@ def test_benchmark_get_sample_include_path_false_parity(
         assert benchmark.verify_solution(with_path) is True
     else:
         assert with_path.optimal_path is None
+
+
+def test_pddl_metadata_distinguishes_goal_and_action_schema_perturbations(
+    tmp_path,
+) -> None:
+    """Author: tinker495.
+
+    Why: Regression test for EC15 verifying PDDL.export_metadata() produces
+    distinct metadata when two PDDL instances share identical domain/problem
+    names, grounded_atoms, and action_size but differ in goal_mask, action
+    preconditions/effects, or action declaration order (action index mapping).
+    """
+    from puxle.puzzles.adapters.pddl import PDDL
+
+    base_domain = """(define (domain hop-world)
+  (:requirements :strips :negative-preconditions)
+  (:constants a b c)
+  (:predicates (at ?x))
+  (:action hop-ab
+    :parameters ()
+    :precondition (at a)
+    :effect (and (not (at a)) (at b)))
+  (:action hop-bc
+    :parameters ()
+    :precondition (at b)
+    :effect (and (not (at b)) (at c))))
+"""
+    effect_perturbed_domain = """(define (domain hop-world)
+  (:requirements :strips :negative-preconditions)
+  (:constants a b c)
+  (:predicates (at ?x))
+  (:action hop-ab
+    :parameters ()
+    :precondition (and (at a) (not (at c)))
+    :effect (and (not (at a)) (at b)))
+  (:action hop-bc
+    :parameters ()
+    :precondition (at b)
+    :effect (and (not (at b)) (at c))))
+"""
+    # Swaps the transition semantics between action names `hop-ab` and `hop-bc`,
+    # preserving domain/problem names, grounded atoms, action count, and the
+    # multiset of transitions while permuting action-index semantics.
+    reordered_domain = """(define (domain hop-world)
+  (:requirements :strips :negative-preconditions)
+  (:constants a b c)
+  (:predicates (at ?x))
+  (:action hop-ab
+    :parameters ()
+    :precondition (at b)
+    :effect (and (not (at b)) (at c)))
+  (:action hop-bc
+    :parameters ()
+    :precondition (at a)
+    :effect (and (not (at a)) (at b))))
+"""
+    base_problem = """(define (problem hop-p1)
+  (:domain hop-world)
+  (:init (at a))
+  (:goal (at c)))
+"""
+    goal_perturbed_problem = """(define (problem hop-p1)
+  (:domain hop-world)
+  (:init (at a))
+  (:goal (at b)))
+"""
+
+    d_base = tmp_path / "domain_base.pddl"
+    d_eff = tmp_path / "domain_eff.pddl"
+    d_ord = tmp_path / "domain_ord.pddl"
+    p_base = tmp_path / "problem_base.pddl"
+    p_goal = tmp_path / "problem_goal.pddl"
+
+    d_base.write_text(base_domain, encoding="utf-8")
+    d_eff.write_text(effect_perturbed_domain, encoding="utf-8")
+    d_ord.write_text(reordered_domain, encoding="utf-8")
+    p_base.write_text(base_problem, encoding="utf-8")
+    p_goal.write_text(goal_perturbed_problem, encoding="utf-8")
+
+    env_base = PDDL(d_base, p_base)
+    env_same = PDDL(d_base, p_base)
+    env_goal = PDDL(d_base, p_goal)
+    env_eff = PDDL(d_eff, p_base)
+    env_ord = PDDL(d_ord, p_base)
+
+    # Confirm all variants share identical domain/problem names, atoms, and action count.
+    for other in (env_same, env_goal, env_eff, env_ord):
+        assert other.domain.name == env_base.domain.name
+        assert other.problem.name == env_base.problem.name
+        assert other.grounded_atoms == env_base.grounded_atoms
+        assert other.action_size == env_base.action_size
+
+    meta_base = env_base.export_metadata()
+    meta_same = env_same.export_metadata()
+    meta_goal = env_goal.export_metadata()
+    meta_eff = env_eff.export_metadata()
+    meta_ord = env_ord.export_metadata()
+
+    assert meta_same == meta_base
+    assert (
+        PuzzleMetadata.from_dict(json.loads(json.dumps(meta_base.to_dict())))
+        == meta_base
+    )
+    assert meta_goal != meta_base
+    assert meta_goal.config["goal_mask_sha256"] != meta_base.config["goal_mask_sha256"]
+    assert (
+        meta_goal.config["grounded_actions_sha256"]
+        == meta_base.config["grounded_actions_sha256"]
+    )
+    assert meta_eff != meta_base
+    assert (
+        meta_eff.config["grounded_actions_sha256"]
+        != meta_base.config["grounded_actions_sha256"]
+    )
+    assert meta_eff.config["goal_mask_sha256"] == meta_base.config["goal_mask_sha256"]
+    assert meta_ord != meta_base
+    assert (
+        meta_ord.config["grounded_actions_sha256"]
+        != meta_base.config["grounded_actions_sha256"]
+    )

@@ -110,25 +110,51 @@ def create_target_shuffled_path(
     inverse-walking from each goal. Returns a flat ``PuzzleTrajectory``.
     """
     inverse_trajectory = puzzle.batched_get_random_inverse_trajectory(
-        k_max, shuffle_parallel, key, non_backtracking_steps=non_backtracking_steps
+        k_max,
+        shuffle_parallel,
+        key,
+        non_backtracking_steps=non_backtracking_steps,
     )
     solve_configs = inverse_trajectory.solve_configs
     move_costs = jnp.asarray(inverse_trajectory.move_costs)
     move_costs_tm1 = jnp.asarray(inverse_trajectory.move_costs_tm1)
+    inv_actions = jnp.asarray(inverse_trajectory.actions)
+    action_costs = jnp.asarray(inverse_trajectory.action_costs)
     if include_solved_states:
+        key_prepend = jax.random.fold_in(key, 0x50524550)
         states = jax.tree_util.tree_map(
             lambda leaf: leaf[:-1, ...], inverse_trajectory.states
         )
         move_costs = move_costs[:-1, ...]
         move_costs_tm1 = move_costs_tm1[:-1, ...]
+        # Row 0 is the solved target state (parent=-1), so shift inverse actions
+        # and action costs right by 1 to align each row t>=1 with parent t-1.
+        inv_actions = jnp.concatenate(
+            [
+                jax.random.randint(
+                    key_prepend,
+                    (1, shuffle_parallel),
+                    minval=0,
+                    maxval=puzzle.action_size,
+                    dtype=inv_actions.dtype,
+                ),
+                inv_actions[:-1, ...],
+            ],
+            axis=0,
+        )
+        action_costs = jnp.concatenate(
+            [
+                jnp.zeros((1, shuffle_parallel), dtype=action_costs.dtype),
+                action_costs[:-1, ...],
+            ],
+            axis=0,
+        )
     else:
         states = jax.tree_util.tree_map(
             lambda leaf: leaf[1:, ...], inverse_trajectory.states
         )
         move_costs = move_costs[1:, ...]
         move_costs_tm1 = move_costs_tm1[1:, ...]
-    inv_actions = jnp.asarray(inverse_trajectory.actions)
-    action_costs = jnp.asarray(inverse_trajectory.action_costs)
 
     states = states.transpose((1, 0))
     move_costs = move_costs.transpose((1, 0))
@@ -170,46 +196,50 @@ def create_hindsight_target_shuffled_path(
 
     original_solve_configs = trajectory.solve_configs
     states = trajectory.states
-    move_costs = jnp.asarray(trajectory.move_costs)
-    move_costs_tm1 = jnp.asarray(trajectory.move_costs_tm1)
+    raw_move_costs = jnp.asarray(trajectory.move_costs)
+    total_cost = raw_move_costs[-1, ...]
     actions = jnp.asarray(trajectory.actions)
     action_costs = jnp.asarray(trajectory.action_costs)
 
     targets = states[-1, ...]
     if include_solved_states:
         states = states[1:, ...]
-    else:
-        states = states[:-1, ...]
-
-    solve_configs = puzzle.batched_hindsight_transform(original_solve_configs, targets)
-
-    if include_solved_states:
-        move_costs = move_costs[-1, ...] - move_costs[1:, ...]
-        move_costs_tm1 = move_costs[-1, ...] - move_costs_tm1[1:, ...]
+        move_costs = total_cost - raw_move_costs[1:, ...]
         actions = jnp.concatenate(
             [
-                actions[1:],
+                actions[1:, ...],
                 jax.random.randint(
                     key_append,
                     (1, shuffle_parallel),
                     minval=0,
                     maxval=puzzle.action_size,
+                    dtype=actions.dtype,
                 ),
-            ]
+            ],
+            axis=0,
         )
         action_costs = jnp.concatenate(
-            [action_costs[1:], jnp.zeros((1, shuffle_parallel))]
+            [
+                action_costs[1:, ...],
+                jnp.zeros((1, shuffle_parallel), dtype=action_costs.dtype),
+            ],
+            axis=0,
         )
     else:
-        move_costs = move_costs[-1, ...] - move_costs[:-1, ...]
-        move_costs_tm1 = move_costs[-1, ...] - move_costs_tm1[:-1, ...]
-        move_costs_tm1 = move_costs_tm1.at[0, ...].set(0.0)
+        states = states[:-1, ...]
+        move_costs = total_cost - raw_move_costs[:-1, ...]
+
+    solve_configs = puzzle.batched_hindsight_transform(original_solve_configs, targets)
 
     states = states[::-1, ...]
     move_costs = move_costs[::-1, ...]
-    move_costs_tm1 = move_costs_tm1[::-1, ...]
     actions = actions[::-1, ...]
     action_costs = action_costs[::-1, ...]
+    # After reversal, row t=0 is closest to the hindsight target and row t>=1 has
+    # parent t-1, so move_costs_tm1[t] equals the parent's remaining cost (0 at t=0).
+    move_costs_tm1 = jnp.concatenate(
+        [jnp.zeros_like(move_costs[:1, ...]), move_costs[:-1, ...]], axis=0
+    )
 
     states = states.transpose((1, 0))
     move_costs = move_costs.transpose((1, 0))
@@ -252,7 +282,6 @@ def create_hindsight_target_triangular_shuffled_path(
     original_solve_configs = trajectory.solve_configs
     states = trajectory.states
     move_costs = jnp.asarray(trajectory.move_costs)
-    move_costs_tm1 = jnp.asarray(trajectory.move_costs_tm1)
     actions = jnp.asarray(trajectory.actions)
     action_costs = jnp.asarray(trajectory.action_costs)
 
@@ -274,10 +303,7 @@ def create_hindsight_target_triangular_shuffled_path(
 
     start_move_costs = move_costs[start_indices, parallel_indices]
     target_move_costs = move_costs[target_indices, parallel_indices]
-    start_move_costs_tm1 = move_costs_tm1[start_indices, parallel_indices]
     final_move_costs = target_move_costs - start_move_costs
-    final_move_costs_tm1 = target_move_costs - start_move_costs_tm1
-    final_move_costs_tm1 = jnp.where(start_indices == 0, 0.0, final_move_costs_tm1)
 
     clamped_start_indices = jnp.clip(start_indices, 0, k_max - 1)
     final_actions = actions[clamped_start_indices, parallel_indices]
@@ -285,6 +311,12 @@ def create_hindsight_target_triangular_shuffled_path(
 
     is_goal_state = (k == 0) & include_solved_states
     final_action_costs = jnp.where(is_goal_state, 0.0, final_action_costs)
+    next_indices = jnp.minimum(start_indices + 1, k_max)
+    final_move_costs_tm1 = jnp.where(
+        is_goal_state,
+        jnp.zeros_like(final_move_costs),
+        target_move_costs - move_costs[next_indices, parallel_indices],
+    )
 
     tiled_solve_configs = xnp.repeat(
         original_solve_configs[jnp.newaxis, ...], k_max, axis=0

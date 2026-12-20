@@ -1,3 +1,5 @@
+import hashlib
+import json
 import math
 from collections.abc import Callable
 from pathlib import Path
@@ -61,6 +63,25 @@ class PDDL(Puzzle):
     """
 
     def export_metadata(self) -> PuzzleMetadata:
+        goal_mask_payload = json.dumps(
+            np.asarray(self.goal_mask, dtype=np.bool_).tolist(),
+            separators=(",", ":"),
+        ).encode("utf-8")
+        actions_payload = json.dumps(
+            [
+                {
+                    "name": action["name"],
+                    "parameters": list(action["parameters"]),
+                    "preconditions": sorted(set(action["preconditions"])),
+                    "preconditions_neg": sorted(set(action["preconditions_neg"])),
+                    "add": sorted(set(action["effects"]["add"])),
+                    "delete": sorted(set(action["effects"]["delete"])),
+                }
+                for action in self.grounded_actions
+            ],
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
         return PuzzleMetadata(
             "PDDL",
             self.action_size,
@@ -69,6 +90,8 @@ class PDDL(Puzzle):
                 "problem": self.problem.name,
                 "num_atoms": self.num_atoms,
                 "grounded_atoms": self.grounded_atoms,
+                "goal_mask_sha256": hashlib.sha256(goal_mask_payload).hexdigest(),
+                "grounded_actions_sha256": hashlib.sha256(actions_payload).hexdigest(),
             },
         )
 
