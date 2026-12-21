@@ -111,6 +111,30 @@ def _roll_history(history_states, new_state):
     )
 
 
+def _sample_masked_single_action(
+    non_backtrack_mask: chex.Array,
+    finite_mask: chex.Array,
+    key: chex.PRNGKey,
+) -> tuple[chex.Array, chex.Array]:
+    """Sample a single valid action uniformly, preferring non-backtracking moves."""
+    has_finite = jnp.any(finite_mask)
+    effective_mask = jnp.where(
+        jnp.any(non_backtrack_mask), non_backtrack_mask, finite_mask
+    )
+    safe_mask = jnp.where(
+        has_finite,
+        effective_mask,
+        jnp.ones(finite_mask.shape, dtype=jnp.bool_),
+    )
+    logits = jnp.where(
+        safe_mask,
+        jnp.array(0.0, dtype=jnp.float32),
+        jnp.array(-jnp.inf, dtype=jnp.float32),
+    )
+    action = jax.random.categorical(key, logits).astype(jnp.int32)
+    return action, has_finite
+
+
 def _get_shuffled_state(
     puzzle: "Puzzle",
     solve_config: "Puzzle.SolveConfig",
@@ -123,7 +147,6 @@ def _get_shuffled_state(
     num_shuffle += jax.random.randint(subkey, (), 0, 2)
 
     if puzzle.is_reversible:
-        action_size = puzzle.action_size
         inv_map = puzzle.inverse_action_permutation
         if inv_map is None:
             raise ValueError(
@@ -138,26 +161,35 @@ def _get_shuffled_state(
             iteration_count, current_state, previous_action, key = loop_state
             key, subkey = jax.random.split(key)
 
-            mask = jnp.ones(action_size, dtype=jnp.float32)
+            neighbor_states, costs = puzzle.get_neighbours(
+                solve_config, current_state, filled=True
+            )
+            finite_mask = jnp.isfinite(costs)
 
             def mask_inverse(prev_action, m):
                 inv_action = inv_map[prev_action]
-                return m.at[inv_action].set(0.0)
+                return m.at[inv_action].set(False)
 
-            valid_mask = jax.lax.cond(
+            non_backtrack_mask = jax.lax.cond(
                 previous_action >= 0,
-                lambda: mask_inverse(previous_action, mask),
-                lambda: mask,
+                lambda: mask_inverse(previous_action, finite_mask),
+                lambda: finite_mask,
             )
-
-            action = jax.random.choice(subkey, action_size, p=valid_mask)
-            next_state, _ = puzzle.get_actions(
-                solve_config, current_state, action, filled=True
+            action, has_finite = _sample_masked_single_action(
+                non_backtrack_mask, finite_mask, subkey
             )
-            return (iteration_count + 1, next_state, action, key)
+            chosen_state = jax.tree_util.tree_map(lambda x: x[action], neighbor_states)
+            next_state, next_prev_action = jax.lax.cond(
+                has_finite,
+                lambda: (chosen_state, action),
+                lambda: (current_state, jnp.int32(-1)),
+            )
+            return (iteration_count + 1, next_state, next_prev_action, key)
 
         _, final_state, _, _ = jax.lax.while_loop(
-            cond_fun_reversible, body_fun_reversible, (0, init_state, -1, key)
+            cond_fun_reversible,
+            body_fun_reversible,
+            (0, init_state, jnp.int32(-1), key),
         )
         return final_state
 
@@ -170,20 +202,30 @@ def _get_shuffled_state(
         neighbor_states, costs = puzzle.get_neighbours(
             solve_config, current_state, filled=True
         )
+        finite_mask = jnp.isfinite(costs)
         old_eq = jax.vmap(lambda x, y: x == y, in_axes=(None, 0))(
             previous_state, neighbor_states
         )
-        valid_mask = jnp.where(old_eq, 0.0, 1.0)
-        valid_mask_sum = jnp.sum(valid_mask)
-        probabilities = jax.lax.cond(
-            valid_mask_sum > 0,
-            lambda: valid_mask / valid_mask_sum,
-            lambda: jnp.ones_like(costs) / costs.shape[0],
+        same_eq = jax.vmap(lambda x, y: x == y, in_axes=(None, 0))(
+            current_state, neighbor_states
         )
+        non_backtrack_mask = finite_mask & (~old_eq) & (~same_eq)
         key, subkey = jax.random.split(key)
-        idx = jax.random.choice(subkey, jnp.arange(costs.shape[0]), p=probabilities)
-        next_state = neighbor_states[idx]
-        return (iteration_count + 1, next_state, current_state, key)
+        idx, has_finite = _sample_masked_single_action(
+            non_backtrack_mask, finite_mask, subkey
+        )
+        chosen_state = jax.tree_util.tree_map(lambda x: x[idx], neighbor_states)
+        next_state = jax.lax.cond(
+            has_finite,
+            lambda: chosen_state,
+            lambda: current_state,
+        )
+        next_prev_state = jax.lax.cond(
+            has_finite,
+            lambda: current_state,
+            lambda: previous_state,
+        )
+        return (iteration_count + 1, next_state, next_prev_state, key)
 
     _, final_state, _, _ = jax.lax.while_loop(
         cond_fun_irreversible,
