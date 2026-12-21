@@ -119,6 +119,12 @@ def test_world_model_presets_own_architecture_and_checkpoint_pairs():
     }
 
 
+# Author: tinker495.
+# Why: Full-architecture Sokoban/RubiksCube ResNet initialization + AQT int8
+# freezing takes ~10s on CPU; keep these preset integration checks under
+# @pytest.mark.slow while Tier 1 validates tiny WorldModelPuzzle checkpoints,
+# AQT int8 serving, data_init, filled=False, and training/eval builders.
+@pytest.mark.slow
 def test_world_model_preset_resolves_checkpoint_under_puxle_home(monkeypatch, tmp_path):
     """Author: tinker495.
 
@@ -145,7 +151,9 @@ def test_world_model_preset_resolves_checkpoint_under_puxle_home(monkeypatch, tm
     assert training_puzzle.aqt_cfg is None
 
 
-def test_world_model_checkpoint_round_trip_preserves_flax_tree(tmp_path):
+def test_world_model_checkpoint_round_trip_preserves_flax_tree(
+    world_model_small, tmp_path
+):
     from puxle import WorldModelPuzzle
 
     class TinyWorldModel(WorldModelPuzzle):
@@ -155,19 +163,18 @@ def test_world_model_checkpoint_round_trip_preserves_flax_tree(tmp_path):
             self.init_state_size = 1
 
     path = str(tmp_path / "world_model.pkl")
-    model = TinyWorldModel(
-        data_path="unused",
-        data_shape=(2,),
-        latent_shape=(8,),
-        action_size=2,
-        init_params=True,
-        path=path,
-    )
-    keys = flatten_dict(model.params)
-    assert ("params", "autoencoder", "encoder", "Dense_0", "kernel") in keys
-    assert ("params", "world_model", "Dense_3", "kernel") in keys
+    model = world_model_small
+    old_path = model.path
+    model.path = path
+    try:
+        keys = flatten_dict(model.params)
+        assert ("params", "autoencoder", "encoder", "Dense_0", "kernel") in keys
+        assert ("params", "world_model", "Dense_3", "kernel") in keys
 
-    model.save_model({"test": True})
+        model.save_model({"test": True})
+    finally:
+        model.path = old_path
+
     loaded = TinyWorldModel(
         data_path="unused",
         data_shape=(2,),
@@ -219,27 +226,15 @@ def test_world_model_int8_serving_freezes_quantized_weights():
     assert encoded.shape == (1, 8)
 
 
-def test_world_model_filled_false_preserves_state_and_returns_float32_costs():
+def test_world_model_filled_false_preserves_state_and_returns_float32_costs(
+    world_model_small,
+):
     """Author: tinker495.
 
     Why: Regression test enforcing Puzzle's ``filled=False`` state-preservation
     contract and ``float32`` cost dtype on ``WorldModelPuzzle``.
     """
-    from puxle import WorldModelPuzzle
-
-    class TinyWorldModel(WorldModelPuzzle):
-        def data_init(self):
-            self.inits = jnp.zeros((1, 2), dtype=jnp.uint8)
-            self.targets = self.inits
-            self.init_state_size = 1
-
-    model = TinyWorldModel(
-        data_path="unused",
-        data_shape=(2,),
-        latent_shape=(8,),
-        action_size=2,
-        init_params=True,
-    )
+    model = world_model_small
     solve_config, state = model.get_inits(jax.random.PRNGKey(0))
 
     blocked_states, blocked_costs = model.get_neighbours(
@@ -255,6 +250,7 @@ def test_world_model_filled_false_preserves_state_and_returns_float32_costs():
     assert jnp.all(active_costs == 1.0)
 
 
+@pytest.mark.slow
 def test_world_model_inverse_neighbours_contract_and_action_strings(monkeypatch):
     """Author: tinker495.
 
@@ -313,8 +309,8 @@ def test_world_model_data_init_uses_custom_path_and_reverse_data(monkeypatch, tm
 
     data_dir = tmp_path / "custom_data"
     data_dir.mkdir()
-    inits = np.ones((2, 4), dtype=np.uint8)
-    targets = np.full((2, 4), 2, dtype=np.uint8)
+    inits = np.ones((2, 2), dtype=np.uint8)
+    targets = np.full((2, 2), 2, dtype=np.uint8)
     np.save(data_dir / "inits.npy", inits)
     np.save(data_dir / "targets.npy", targets)
 
@@ -324,7 +320,7 @@ def test_world_model_data_init_uses_custom_path_and_reverse_data(monkeypatch, tm
     )
     puzzle = WorldModelPuzzle(
         data_path=data_dir,
-        data_shape=(4,),
+        data_shape=(2,),
         latent_shape=(8,),
         action_size=2,
         init_params=True,
@@ -338,7 +334,7 @@ def test_world_model_data_init_uses_custom_path_and_reverse_data(monkeypatch, tm
     with pytest.raises(FileNotFoundError, match="custom data_path"):
         WorldModelPuzzle(
             data_path=missing_dir,
-            data_shape=(4,),
+            data_shape=(2,),
             latent_shape=(8,),
             action_size=2,
             init_params=True,

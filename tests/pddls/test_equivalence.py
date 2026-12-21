@@ -1,364 +1,304 @@
+# Author: tinker495.
+# Why: Cross-validate PDDL grounding, applicability, successor transitions,
+# goal satisfaction, plan execution, static predicate preservation, and action
+# strings against the independent ReferenceSTRIPS oracle (never reusing SUT
+# action definitions as the oracle and never swallowing mismatches).
+
+from __future__ import annotations
+
 import jax
 import jax.numpy as jnp
 import pytest
 
-from puxle.puzzles.adapters.pddl import PDDL
 from tests.pddls.data_specs import DATA_SPECS
-from tests.pddls.reference_strips import ReferenceSTRIPS
+
+_SPECS_WITH_STATIC_PREDICATES = [s for s in DATA_SPECS if s.name != "toggle"]
 
 
 class TestPDDLEquivalence:
-    """STRIPS semantics cross-validation tests."""
+    """STRIPS semantics cross-validation tests against independent ReferenceSTRIPS."""
 
     @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_grounding_equivalence(self, spec):
-        """Test that our grounding matches reference STRIPS semantics."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
+    def test_grounding_equivalence(self, pddl_spec_pairs, spec):
+        """Author: tinker495. Why: Verify grounded atom and action sets match oracle."""
+        puzzle, reference = pddl_spec_pairs[spec.name]
 
-        # Check atom count equivalence
-        assert len(reference.grounded_atoms) == puzzle.num_atoms, (
-            f"Atom count mismatch: reference={len(reference.grounded_atoms)}, ours={puzzle.num_atoms}"
-        )
+        assert len(reference.grounded_atoms) == puzzle.num_atoms
+        assert len(reference.grounded_actions) == puzzle.num_actions
+        assert set(puzzle.grounded_atoms) == reference.grounded_atoms
 
-        # Check action count equivalence
-        assert len(reference.grounded_actions) == puzzle.num_actions, (
-            f"Action count mismatch: reference={len(reference.grounded_actions)}, ours={puzzle.num_actions}"
-        )
-
-        # Check that our grounded atoms match reference (allowing for whitespace differences)
-        our_atoms = set(puzzle.grounded_atoms)
-        ref_atoms = reference.grounded_atoms
-
-        # Normalize whitespace for comparison
-        our_atoms_normalized = {atom.replace(" ", "") for atom in our_atoms}
-        ref_atoms_normalized = {atom.replace(" ", "") for atom in ref_atoms}
-
-        assert our_atoms_normalized == ref_atoms_normalized, (
-            f"Atom mismatch: ours={our_atoms}, reference={ref_atoms}"
-        )
+        our_action_keys = {
+            (a["name"], tuple(a["parameters"])) for a in puzzle.grounded_actions
+        }
+        ref_action_keys = set(reference.action_by_key().keys())
+        assert our_action_keys == ref_action_keys
 
     @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_applicability_equivalence(self, spec):
-        """Test that our action applicability matches reference STRIPS semantics."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
-        rng_key = jax.random.PRNGKey(42)
-        solve_config, initial_state = puzzle.get_inits(rng_key)
+    def test_applicability_equivalence(self, pddl_spec_pairs, spec):
+        """Author: tinker495.
 
-        # Test initial state
-        _test_applicability_in_state(
+        Why: Verifies action applicability matches reference.grounded_actions
+        (NOT SUT's own action metadata) at initial and reachable successor states.
+        """
+        puzzle, reference = pddl_spec_pairs[spec.name]
+        solve_config, initial_state = puzzle.get_inits(jax.random.PRNGKey(42))
+
+        _assert_applicability_matches_oracle(
             puzzle, reference, solve_config, initial_state, "initial"
         )
 
-        # Generate some successor states to test
-        current_state = initial_state
-        for step in range(3):  # Test up to 3 steps
-            neighbors, costs = puzzle.get_neighbours(
-                solve_config, current_state, filled=True
-            )
-            applicable = jnp.isfinite(costs)
-
-            if not jnp.any(applicable):
-                break
-
-            # Take first applicable action
-            action_idx = jnp.where(applicable)[0][0]
-            current_state = jax.tree_util.tree_map(lambda x: x[action_idx], neighbors)
-
-            _test_applicability_in_state(
-                puzzle, reference, solve_config, current_state, f"step_{step + 1}"
-            )
-
-    @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_successor_equivalence(self, spec):
-        """Test that our successor states match reference STRIPS semantics."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
-        rng_key = jax.random.PRNGKey(42)
-        solve_config, initial_state = puzzle.get_inits(rng_key)
-
-        # Test initial state successors
-        _test_successors_in_state(
-            puzzle, reference, solve_config, initial_state, "initial"
-        )
-
-        # Generate some successor states to test
-        current_state = initial_state
-        for step in range(2):  # Test up to 2 steps
-            neighbors, costs = puzzle.get_neighbours(
-                solve_config, current_state, filled=True
-            )
-            applicable = jnp.isfinite(costs)
-
-            if not jnp.any(applicable):
-                break
-
-            # Take first applicable action
-            action_idx = jnp.where(applicable)[0][0]
-            current_state = jax.tree_util.tree_map(lambda x: x[action_idx], neighbors)
-
-            _test_successors_in_state(
-                puzzle, reference, solve_config, current_state, f"step_{step + 1}"
-            )
-
-    @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_goal_equivalence(self, spec):
-        """Test that our goal satisfaction matches reference STRIPS semantics."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
-        rng_key = jax.random.PRNGKey(42)
-        solve_config, initial_state = puzzle.get_inits(rng_key)
-
-        # Test initial state
-        our_goal_satisfied = puzzle.is_solved(solve_config, initial_state)
-        ref_goal_satisfied = reference.is_goal_satisfied(reference.initial_atoms)
-
-        assert our_goal_satisfied == ref_goal_satisfied, (
-            f"Goal satisfaction mismatch in initial state: ours={our_goal_satisfied}, reference={ref_goal_satisfied}"
-        )
-
-        # Test some successor states
         current_state = initial_state
         for step in range(3):
             neighbors, costs = puzzle.get_neighbours(
                 solve_config, current_state, filled=True
             )
             applicable = jnp.isfinite(costs)
-
             if not jnp.any(applicable):
                 break
-
-            # Take first applicable action
-            action_idx = jnp.where(applicable)[0][0]
+            action_idx = int(jnp.where(applicable)[0][0])
             current_state = jax.tree_util.tree_map(lambda x: x[action_idx], neighbors)
-
-            our_goal_satisfied = puzzle.is_solved(solve_config, current_state)
-            # For reference, we'd need to track the current state atoms
-            # For now, we'll just check that our goal satisfaction is consistent
-
-            if step == 0:  # First step
-                # In simple domains, we can make some assumptions about goal satisfaction
-                pass
+            _assert_applicability_matches_oracle(
+                puzzle, reference, solve_config, current_state, f"step_{step + 1}"
+            )
 
     @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_plan_equivalence(self, spec):
-        """Test that our plan execution matches reference STRIPS semantics."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
-        rng_key = jax.random.PRNGKey(42)
-        solve_config, initial_state = puzzle.get_inits(rng_key)
+    def test_successor_equivalence(self, pddl_spec_pairs, spec):
+        """Author: tinker495.
 
-        # Find reference plan
+        Why: Verifies decoded successor atom sets exactly equal
+        reference.apply_action(...) for every applicable action using
+        reference.grounded_actions as the independent oracle.
+        """
+        puzzle, reference = pddl_spec_pairs[spec.name]
+        solve_config, initial_state = puzzle.get_inits(jax.random.PRNGKey(42))
+
+        _assert_successors_match_oracle(
+            puzzle, reference, solve_config, initial_state, "initial"
+        )
+
+        current_state = initial_state
+        for step in range(2):
+            neighbors, costs = puzzle.get_neighbours(
+                solve_config, current_state, filled=True
+            )
+            applicable = jnp.isfinite(costs)
+            if not jnp.any(applicable):
+                break
+            action_idx = int(jnp.where(applicable)[0][0])
+            current_state = jax.tree_util.tree_map(lambda x: x[action_idx], neighbors)
+            _assert_successors_match_oracle(
+                puzzle, reference, solve_config, current_state, f"step_{step + 1}"
+            )
+
+    @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
+    def test_goal_equivalence(self, pddl_spec_pairs, spec):
+        """Author: tinker495.
+
+        Why: Tracks the reference state atom set alongside JAX transitions and
+        asserts puzzle.is_solved equals reference.is_goal_satisfied at every step.
+        """
+        puzzle, reference = pddl_spec_pairs[spec.name]
+        ref_by_key = reference.action_by_key()
+        solve_config, initial_state = puzzle.get_inits(jax.random.PRNGKey(42))
+
+        ref_atoms = set(reference.initial_atoms)
+        assert puzzle.state_to_atom_set(initial_state) == ref_atoms
+        assert bool(puzzle.is_solved(solve_config, initial_state)) == (
+            reference.is_goal_satisfied(ref_atoms)
+        )
+
+        current_state = initial_state
+        for step in range(3):
+            neighbors, costs = puzzle.get_neighbours(
+                solve_config, current_state, filled=True
+            )
+            applicable = jnp.isfinite(costs)
+            if not jnp.any(applicable):
+                break
+            action_idx = int(jnp.where(applicable)[0][0])
+            our_action = puzzle.grounded_actions[action_idx]
+            ref_action = ref_by_key[
+                (our_action["name"], tuple(our_action["parameters"]))
+            ]
+            ref_atoms = reference.apply_action(ref_action, ref_atoms)
+            current_state = jax.tree_util.tree_map(lambda x: x[action_idx], neighbors)
+
+            assert puzzle.state_to_atom_set(current_state) == ref_atoms, (
+                f"State drift at step {step + 1}"
+            )
+            assert bool(puzzle.is_solved(solve_config, current_state)) == (
+                reference.is_goal_satisfied(ref_atoms)
+            ), f"Goal satisfaction mismatch at step {step + 1}"
+
+    @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
+    def test_plan_equivalence(self, pddl_spec_pairs, spec):
+        """Author: tinker495.
+
+        Why: Executes the independent BFS oracle's plan through PDDL and fails
+        immediately (never skips) if any oracle action is missing or blocked.
+        """
+        puzzle, reference = pddl_spec_pairs[spec.name]
+        solve_config, initial_state = puzzle.get_inits(jax.random.PRNGKey(42))
+
         ref_plan = reference.bfs_search(max_depth=6)
 
         if ref_plan is not None:
-            # Execute plan through our system
             current_state = initial_state
+            ref_atoms = set(reference.initial_atoms)
             for action in ref_plan:
-                # Find corresponding action index in our system
                 action_idx = _find_action_index(puzzle, action)
                 if action_idx is None:
-                    pytest.skip(
-                        f"Could not find action {action['name']} {action['parameters']} in our system"
+                    pytest.fail(
+                        f"Could not find oracle action {action['name']} "
+                        f"{action['parameters']} in PDDL grounded_actions"
                     )
 
-                # Apply action
                 neighbors, costs = puzzle.get_neighbours(
                     solve_config, current_state, filled=True
                 )
-                if not jnp.isfinite(costs[action_idx]):
+                if not bool(jnp.isfinite(costs[action_idx])):
                     pytest.fail(
-                        f"Action {action['name']} {action['parameters']} not applicable in our system"
+                        f"Oracle action {action['name']} {action['parameters']} "
+                        "not applicable in PDDL"
                     )
 
                 current_state = jax.tree_util.tree_map(
                     lambda x: x[action_idx], neighbors
                 )
+                ref_atoms = reference.apply_action(action, ref_atoms)
+                assert puzzle.state_to_atom_set(current_state) == ref_atoms
 
-            # Check goal satisfaction
-            our_goal_satisfied = puzzle.is_solved(solve_config, current_state)
-            assert our_goal_satisfied, "Plan execution should reach goal in our system"
+            assert bool(puzzle.is_solved(solve_config, current_state)), (
+                "Plan execution should reach goal in PDDL"
+            )
         else:
-            # No plan exists - verify our system also cannot reach goal within reasonable steps
             current_state = initial_state
-            for step in range(6):
-                if puzzle.is_solved(solve_config, current_state):
-                    pytest.fail("Our system found a solution when reference found none")
-
+            for _ in range(6):
+                if bool(puzzle.is_solved(solve_config, current_state)):
+                    pytest.fail("PDDL found a solution when reference found none")
                 neighbors, costs = puzzle.get_neighbours(
                     solve_config, current_state, filled=True
                 )
                 applicable = jnp.isfinite(costs)
-
                 if not jnp.any(applicable):
-                    break  # No more applicable actions
-
-                # Take first applicable action
-                action_idx = jnp.where(applicable)[0][0]
+                    break
+                action_idx = int(jnp.where(applicable)[0][0])
                 current_state = jax.tree_util.tree_map(
                     lambda x: x[action_idx], neighbors
                 )
 
-    @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_static_predicate_preservation(self, spec):
-        """Test that static predicates preserve their values across transitions."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
-        rng_key = jax.random.PRNGKey(42)
-        solve_config, initial_state = puzzle.get_inits(rng_key)
+    @pytest.mark.parametrize(
+        "spec", _SPECS_WITH_STATIC_PREDICATES, ids=lambda s: s.name
+    )
+    def test_static_predicate_preservation(self, pddl_spec_pairs, spec):
+        """Author: tinker495.
 
-        # Identify static predicates (those that never appear in add/delete effects)
-        static_predicates = set()
+        Why: Verifies static predicates stay invariant across transitions on
+        all domains that declare static predicates (zero skips).
+        """
+        puzzle, reference = pddl_spec_pairs[spec.name]
+        solve_config, initial_state = puzzle.get_inits(jax.random.PRNGKey(42))
+
         dynamic_predicates = set()
-
         for action in reference.grounded_actions:
-            for atom in action["add_effects"]:
-                pred_name = atom.split("(")[1].split(" ")[0]
-                dynamic_predicates.add(pred_name)
-            for atom in action["delete_effects"]:
-                pred_name = atom.split("(")[1].split(" ")[0]
+            for atom in action["add_effects"] | action["delete_effects"]:
+                pred_name = atom.strip("()").split(" ")[0]
                 dynamic_predicates.add(pred_name)
 
-        # All predicates that are not dynamic are static
-        all_predicates = set()
-        for atom in reference.grounded_atoms:
-            pred_name = atom.split("(")[1].split(" ")[0]
-            all_predicates.add(pred_name)
-
+        all_predicates = {
+            atom.strip("()").split(" ")[0] for atom in reference.grounded_atoms
+        }
         static_predicates = all_predicates - dynamic_predicates
+        assert static_predicates, f"Expected static predicates in {spec.name}"
 
-        if not static_predicates:
-            pytest.skip("No static predicates in this domain")
-
-        # Track static predicate values through transitions
         current_state = initial_state
         initial_static_values = _get_static_predicate_values(
             puzzle, current_state, static_predicates
         )
 
-        for step in range(3):
+        for _ in range(3):
             neighbors, costs = puzzle.get_neighbours(
                 solve_config, current_state, filled=True
             )
             applicable = jnp.isfinite(costs)
-
             if not jnp.any(applicable):
                 break
-
-            # Take first applicable action
-            action_idx = jnp.where(applicable)[0][0]
+            action_idx = int(jnp.where(applicable)[0][0])
             current_state = jax.tree_util.tree_map(lambda x: x[action_idx], neighbors)
-
             current_static_values = _get_static_predicate_values(
                 puzzle, current_state, static_predicates
             )
-
-            # Static predicates should preserve their values
             for pred, value in current_static_values.items():
                 assert value == initial_static_values[pred], (
-                    f"Static predicate {pred} changed value from {initial_static_values[pred]} to {value}"
+                    f"Static predicate {pred} changed from {initial_static_values[pred]} to {value}"
                 )
 
     @pytest.mark.parametrize("spec", DATA_SPECS, ids=lambda s: s.name)
-    def test_action_string_normalization(self, spec):
-        """Test that our action string representation matches reference."""
-        puzzle = PDDL(spec.domain, spec.problem)
-        reference = ReferenceSTRIPS(spec.domain, spec.problem)
+    def test_action_string_normalization(self, pddl_spec_pairs, spec):
+        """Author: tinker495. Why: Verify action_to_string set matches reference oracle."""
+        puzzle, reference = pddl_spec_pairs[spec.name]
 
-        # Check that we have the same number of actions
         assert len(puzzle.grounded_actions) == len(reference.grounded_actions)
-
-        # Check action string representations
-        for i in range(puzzle.action_size):
-            our_action_str = puzzle.action_to_string(i, colored=False)
-            ref_action = reference.grounded_actions[i]
-            ref_action_str = (
-                f"({ref_action['name']} {' '.join(ref_action['parameters'])})"
-            )
-
-            # Normalize whitespace for comparison
-            our_normalized = our_action_str.replace(" ", "")
-            ref_normalized = ref_action_str.replace(" ", "")
-
-            assert our_normalized == ref_normalized, (
-                f"Action string mismatch at index {i}: ours='{our_action_str}', reference='{ref_action_str}'"
-            )
-
-
-# Helper functions (converted from class methods)
-def _test_applicability_in_state(puzzle, reference, solve_config, state, state_name):
-    """Test applicability equivalence in a specific state."""
-    neighbors, costs = puzzle.get_neighbours(solve_config, state, filled=True)
-
-    # Convert our state to atom set for reference comparison
-    state_atoms = _extract_state_atoms(puzzle, state)
-
-    # Check each action
-    for i, (action, cost) in enumerate(zip(puzzle.grounded_actions, costs)):
-        # Our applicability
-        our_applicable = jnp.isfinite(cost)
-
-        # Convert our action format to reference format
-        ref_action = {
-            "name": action["name"],
-            "parameters": action["parameters"],
-            "preconditions": set(action["preconditions"]),
-            "add_effects": set(action["effects"]["add"]),
-            "delete_effects": set(action["effects"]["delete"]),
+        our_strings = {
+            puzzle.action_to_string(i, colored=False).replace(" ", "")
+            for i in range(puzzle.action_size)
         }
+        ref_strings = {
+            (
+                f"({a['name']} {' '.join(a['parameters'])})"
+                if a["parameters"]
+                else f"({a['name']})"
+            ).replace(" ", "")
+            for a in reference.grounded_actions
+        }
+        assert our_strings == ref_strings
 
-        # Reference applicability
+
+def _assert_applicability_matches_oracle(
+    puzzle, reference, solve_config, state, state_name: str
+) -> None:
+    _, costs = puzzle.get_neighbours(solve_config, state, filled=True)
+    state_atoms = puzzle.state_to_atom_set(state)
+    ref_by_key = reference.action_by_key()
+
+    for i, (our_action, cost) in enumerate(zip(puzzle.grounded_actions, costs)):
+        key = (our_action["name"], tuple(our_action["parameters"]))
+        assert key in ref_by_key, f"SUT action {key} missing from ReferenceSTRIPS"
+        ref_action = ref_by_key[key]
+
+        our_applicable = bool(jnp.isfinite(cost))
         ref_applicable = reference.is_applicable(ref_action, state_atoms)
-
         assert our_applicable == ref_applicable, (
-            f"Applicability mismatch for action {i} ({action['name']} {action['parameters']}) "
-            f"in {state_name}: ours={our_applicable}, reference={ref_applicable}"
+            f"Applicability mismatch for action {i} ({key}) in {state_name}: "
+            f"ours={our_applicable}, reference={ref_applicable}"
         )
 
 
-def _extract_state_atoms(puzzle, state):
-    """Extract atom set from our state representation."""
-    return puzzle.state_to_atom_set(state)
-
-
-def _test_successors_in_state(puzzle, reference, solve_config, state, state_name):
-    """Test successor equivalence in a specific state."""
+def _assert_successors_match_oracle(
+    puzzle, reference, solve_config, state, state_name: str
+) -> None:
     neighbors, costs = puzzle.get_neighbours(solve_config, state, filled=True)
+    state_atoms = puzzle.state_to_atom_set(state)
+    ref_by_key = reference.action_by_key()
 
-    # Convert our state to atom set for reference comparison
-    state_atoms = _extract_state_atoms(puzzle, state)
+    for i, (our_action, cost) in enumerate(zip(puzzle.grounded_actions, costs)):
+        if not bool(jnp.isfinite(cost)):
+            continue
+        key = (our_action["name"], tuple(our_action["parameters"]))
+        assert key in ref_by_key, f"SUT action {key} missing from ReferenceSTRIPS"
+        ref_action = ref_by_key[key]
 
-    # Check each applicable action
-    for i, (action, cost) in enumerate(zip(puzzle.grounded_actions, costs)):
-        if not jnp.isfinite(cost):
-            continue  # Skip inapplicable actions
-
-        # Our successor
         our_successor = jax.tree_util.tree_map(lambda x: x[i], neighbors)
+        our_successor_atoms = puzzle.state_to_atom_set(our_successor)
+        ref_successor_atoms = reference.apply_action(ref_action, state_atoms)
 
-        # Convert our action format to reference format
-        ref_action = {
-            "name": action["name"],
-            "parameters": action["parameters"],
-            "preconditions": set(action["preconditions"]),
-            "add_effects": set(action["effects"]["add"]),
-            "delete_effects": set(action["effects"]["delete"]),
-        }
-
-        # Reference successor (unused but kept for potential future use)
-        _ = reference.apply_action(ref_action, state_atoms)
-
-        # Check that our successor state is valid (actions may not change state if they have no effects)
-        # This is a basic sanity check - in practice, we'd do a full semantic comparison
-        our_successor_atoms = _extract_state_atoms(puzzle, our_successor)
-        assert isinstance(our_successor_atoms, set), (
-            f"Successor should be a valid state for action {i} in {state_name}"
+        assert our_successor_atoms == ref_successor_atoms, (
+            f"Successor atom mismatch for action {i} ({key}) in {state_name}: "
+            f"ours={our_successor_atoms}, reference={ref_successor_atoms}"
         )
 
 
 def _find_action_index(puzzle, action):
-    """Find the index of a reference action in our grounded actions."""
     target_params = list(action["parameters"])
     for i, our_action in enumerate(puzzle.grounded_actions):
         if (
@@ -370,8 +310,6 @@ def _find_action_index(puzzle, action):
 
 
 def _get_static_predicate_values(puzzle, state, static_predicates):
-    """Get values of static predicates in a state."""
-    values_by_pred = {}
-    for pred in static_predicates:
-        values_by_pred[pred] = puzzle.static_predicate_profile(state, pred)
-    return values_by_pred
+    return {
+        pred: puzzle.static_predicate_profile(state, pred) for pred in static_predicates
+    }

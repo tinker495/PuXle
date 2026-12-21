@@ -26,23 +26,20 @@ class TestPDDLFeatures:
         assert "(has o1)" in atoms
 
     def test_negative_preconditions(self):
+        """Author: tinker495.
+
+        Why: Verifies negative precondition `(not (on s1))` both permits
+        `toggle-on` in the empty state AND blocks `toggle-on` once `(on s1)`
+        holds (so deleting `pre_neg_mask` fails immediately).
+        """
         domain_file = str(BASE_DIR / "negative" / "domain.pddl")
         problem_file = str(BASE_DIR / "negative" / "problem.pddl")
 
         puzzle = PDDL(domain_file, problem_file)
-        rng_key = jax.random.PRNGKey(0)
-        solve_config, init_state = puzzle.get_inits(rng_key)
+        solve_config, init_state = puzzle.get_inits(jax.random.PRNGKey(0))
 
-        # initial state: empty
-        # action: toggle-on ?s (pre: (not (on ?s))) -> should be applicable
-        # action: toggle-off ?s (pre: (on ?s)) -> should NOT be applicable
-
-        neighbors, costs = puzzle.get_neighbours(solve_config, init_state, filled=True)
-
-        # Find actions
         toggle_on_idx = -1
         toggle_off_idx = -1
-
         for i, action in enumerate(puzzle.grounded_actions):
             if action["name"] == "toggle-on":
                 toggle_on_idx = i
@@ -52,19 +49,34 @@ class TestPDDLFeatures:
         assert toggle_on_idx >= 0
         assert toggle_off_idx >= 0
 
-        # Check applicability
-        # If negative preconditions are NOT supported, toggle-on might have empty preconditions (always applicable)
-        # or if `not` is ignored, maybe it sees `(on ?s)` as positive precondition?
-        # If `not` is ignored recursively, it sees `(on ?s)`. Then toggle-on requires `(on ?s)`.
-        # If that's the case, toggle-on is NOT applicable in empty state.
-
-        cost_on = costs[toggle_on_idx]
-        assert jnp.isfinite(cost_on), (
-            "toggle-on should be applicable in empty state (requires not on)"
+        # Empty initial state: (on s1) is False -> toggle-on applicable, toggle-off blocked.
+        neighbors, costs = puzzle.get_neighbours(solve_config, init_state, filled=True)
+        assert bool(jnp.isfinite(costs[toggle_on_idx])), (
+            "toggle-on must be applicable when (on s1) is false"
+        )
+        assert bool(jnp.isinf(costs[toggle_off_idx])), (
+            "toggle-off must be blocked when (on s1) is false"
         )
 
-        # Now emulate state where (on s1) is true
-        # We can construct it manually if needed, or take the step if supported
+        # Apply toggle-on -> state where (on s1) is True.
+        on_state = jax.tree_util.tree_map(lambda x: x[toggle_on_idx], neighbors)
+        assert puzzle.state_to_atom_set(on_state) == {"(on s1)"}
+        assert bool(puzzle.is_solved(solve_config, on_state))
+
+        # With (on s1) True, negative precondition (not (on s1)) MUST block toggle-on
+        # while positive precondition (on s1) enables toggle-off.
+        on_neighbors, on_costs = puzzle.get_neighbours(
+            solve_config, on_state, filled=True
+        )
+        assert bool(jnp.isinf(on_costs[toggle_on_idx])), (
+            "toggle-on must be blocked by negative precondition when (on s1) is true"
+        )
+        assert bool(jnp.isfinite(on_costs[toggle_off_idx])), (
+            "toggle-off must be applicable when (on s1) is true"
+        )
+
+        off_state = jax.tree_util.tree_map(lambda x: x[toggle_off_idx], on_neighbors)
+        assert puzzle.state_to_atom_set(off_state) == set()
 
     def test_equality(self):
         domain_file = str(BASE_DIR / "equality" / "domain.pddl")

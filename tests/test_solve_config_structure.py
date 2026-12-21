@@ -5,7 +5,6 @@ import xtructure.numpy as xnp
 from xtructure import StructuredType
 from xtructure.core.layout import get_type_layout
 
-from puxle.puzzles.adapters.pddl import PDDL
 from puxle.puzzles.dotknot import DotKnot
 from puxle.puzzles.maze import Maze
 from puxle.puzzles.sokoban import Sokoban
@@ -13,8 +12,26 @@ from puxle.puzzles.tsp import TSP
 
 
 @pytest.fixture(scope="module")
-def pddl_env():
-    return PDDL("blocksworld", "bw-S-01")
+def pddl_env(pddl_blocksworld_s01):
+    return pddl_blocksworld_s01
+
+
+@pytest.fixture(scope="module")
+def maze5():
+    """Author: tinker495. Why: Share Maze(5) across module tests to avoid duplicate JIT traces."""
+    return Maze(size=5)
+
+
+@pytest.fixture(scope="module")
+def tsp3():
+    """Author: tinker495. Why: Share TSP(3) across module tests to avoid duplicate JIT traces."""
+    return TSP(size=3)
+
+
+@pytest.fixture(scope="module")
+def dotknot4():
+    """Author: tinker495. Why: Share DotKnot(4) across module tests to avoid duplicate JIT traces."""
+    return DotKnot(size=4)
 
 
 @pytest.fixture
@@ -33,10 +50,10 @@ def test_pddl_uses_fixed_outer_shape_and_non_state_goal(pddl_env):
     assert pddl_env.GoalSpec is not pddl_env.State
 
 
-def test_special_environment_property_matrix(pddl_env):
-    maze = Maze(size=5)
-    tsp = TSP(size=3)
-    dotknot = DotKnot(size=4)
+def test_special_environment_property_matrix(pddl_env, maze5, tsp3, dotknot4):
+    maze = maze5
+    tsp = tsp3
+    dotknot = dotknot4
 
     assert (maze.has_target, maze.fixed_target) == (True, False)
     assert (tsp.has_target, tsp.fixed_target) == (False, False)
@@ -48,8 +65,8 @@ def test_special_environment_property_matrix(pddl_env):
     assert not dotknot.has_goal_data
 
 
-def test_maze_context_controls_transition_while_goal_controls_solved_predicate():
-    maze = Maze(size=5)
+def test_maze_context_controls_transition_while_goal_controls_solved_predicate(maze5):
+    maze = maze5
     open_layout = jnp.zeros(maze.size**2, dtype=jnp.bool_)
     blocked_layout = open_layout.at[1 * maze.size + 2].set(True)
     state = maze.State(pos=jnp.array([1, 1], dtype=maze._position_dtype))
@@ -81,8 +98,8 @@ def test_maze_context_controls_transition_while_goal_controls_solved_predicate()
     assert not maze.is_solved(other_goal_config, goal)
 
 
-def test_hindsight_preserves_maze_and_sokoban_contexts():
-    maze = Maze(size=5)
+def test_hindsight_preserves_maze_and_sokoban_contexts(maze5, sokoban_small):
+    maze = maze5
     maze_config, maze_state = maze.get_inits(jax.random.PRNGKey(0))
     maze_relabelled = maze.hindsight_transform(maze_config, maze_state)
 
@@ -92,7 +109,7 @@ def test_hindsight_preserves_maze_and_sokoban_contexts():
     )
     assert maze_relabelled.GoalSpec == maze_state
 
-    sokoban = Sokoban()
+    sokoban = sokoban_small
     sokoban_config, sokoban_state = sokoban.get_inits(jax.random.PRNGKey(0))
     sokoban_relabelled = sokoban.hindsight_transform(sokoban_config, sokoban_state)
     expected_goal = jnp.where(
@@ -106,8 +123,8 @@ def test_hindsight_preserves_maze_and_sokoban_contexts():
     assert jnp.array_equal(sokoban_relabelled.GoalSpec.board_unpacked, expected_goal)
 
 
-def test_tsp_uses_distance_matrix_and_euclidean_closing_leg():
-    tsp = TSP(size=3)
+def test_tsp_uses_distance_matrix_and_euclidean_closing_leg(tsp3):
+    tsp = tsp3
     points = jnp.array([[0.0, 0.0], [3.0, 0.0], [3.0, 4.0]], dtype=jnp.float32)
     distance_matrix = jnp.array(
         [[0.0, 7.0, 8.0], [9.0, 0.0, 11.0], [12.0, 13.0, 0.0]],
@@ -137,8 +154,8 @@ def test_tsp_uses_distance_matrix_and_euclidean_closing_leg():
     )
 
 
-def test_tsp_empty_goal_spec_is_batch_neutral_under_jit_and_vmap():
-    tsp = TSP(size=3)
+def test_tsp_empty_goal_spec_is_batch_neutral_under_jit_and_vmap(tsp3):
+    tsp = tsp3
     goal_spec = tsp.GoalSpec.default((2,))
 
     assert goal_spec.structured_type == StructuredType.SINGLE
@@ -160,8 +177,8 @@ def test_tsp_empty_goal_spec_is_batch_neutral_under_jit_and_vmap():
     assert costs.shape == (2,)
 
 
-def test_dotknot_all_leafless_config_stays_single_and_is_static_under_vmap():
-    puzzle = DotKnot(size=4)
+def test_dotknot_all_leafless_config_stays_single_and_is_static_under_vmap(dotknot4):
+    puzzle = dotknot4
     config = puzzle.get_solve_config()
     state = puzzle.State.from_unpacked(board=jnp.zeros(puzzle.size**2, dtype=jnp.uint8))
     default_config = puzzle.SolveConfig.default((2,))

@@ -44,11 +44,10 @@ class TestMaze:
         assert maze_custom.size == 15
         assert maze_custom.action_size == 4
 
-    def test_state_generation(self, rng_key):
-        """Test solve config and state generation."""
-        maze = Maze(size=11)
-        sc = maze.get_solve_config(key=rng_key)
-        state = maze.get_initial_state(sc, key=rng_key)
+    def test_state_generation(self, maze_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify solve config and state generation."""
+        maze = maze_small
+        sc, state = small_all_puzzle_batches["Maze"][0]
 
         # Verify state has position attribute
         assert hasattr(state, "pos")
@@ -59,71 +58,54 @@ class TestMaze:
         assert sc.GoalSpec is not None
         assert sc.InstanceContext.Maze_unpacked.shape == (maze.size * maze.size,)
 
-    def test_action_strings(self):
+    def test_action_strings(self, maze_small):
         """Test action_to_string returns valid directional strings."""
-        maze = Maze()
+        maze = maze_small
         expected = ["←", "→", "↑", "↓"]
         for i in range(maze.action_size):
             s = maze.action_to_string(i)
             assert isinstance(s, str)
             assert s in expected
 
-    def test_is_solved(self, rng_key):
-        """Test is_solved logic for Maze."""
-        maze = Maze(size=11)
-        sc = maze.get_solve_config(key=rng_key)
-        state = maze.get_initial_state(sc, key=rng_key)
+    def test_is_solved(self, maze_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify is_solved logic for Maze."""
+        maze = maze_small
+        sc, state = small_all_puzzle_batches["Maze"][0]
 
-        # Initial state may or may not be solved (random)
         result = maze.is_solved(sc, state)
         assert isinstance(result, (bool, jnp.bool_)) or (
             hasattr(result, "dtype") and result.dtype == jnp.bool_
         )
-
-        # Target state should always be solved
         assert maze.is_solved(sc, sc.GoalSpec)
 
-    def test_valid_moves(self, rng_key):
-        """Test that get_actions respects maze walls."""
-        maze = Maze(size=11)
-        sc = maze.get_solve_config(key=rng_key)
-        state = maze.get_initial_state(sc, key=rng_key)
+    def test_valid_moves(self, maze_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify get_actions respects maze walls."""
+        maze = maze_small
+        sc, state = small_all_puzzle_batches["Maze"][0]
 
-        # Test all actions
         for action in range(maze.action_size):
-            next_state, cost = maze.get_actions(
-                sc, state, jnp.asarray(action), filled=True
+            _, cost = maze.get_actions(
+                sc, state, jnp.asarray(action, dtype=jnp.int32), filled=True
             )
-
-            # Cost should be either 1.0 (valid) or inf (invalid)
             assert jnp.isfinite(cost) or jnp.isinf(cost)
-
-            # If move is valid, position should change
             if jnp.isfinite(cost):
                 assert cost == 1.0
 
-    def test_inverse_action_map(self):
+    def test_inverse_action_map(self, maze_small):
         """Test that Maze has correct inverse action mapping."""
-        maze = Maze()
-        inv_map = maze.inverse_action_map
-
+        inv_map = maze_small.inverse_action_map
         assert inv_map is not None
         assert len(inv_map) == 4
-        # L <-> R (0 <-> 1), U <-> D (2 <-> 3)
         assert inv_map[0] == 1 and inv_map[1] == 0
         assert inv_map[2] == 3 and inv_map[3] == 2
 
-    def test_maze_generation(self, rng_key):
-        """Test that DFS maze generation produces valid mazes."""
-        maze = Maze(size=11)
-        sc = maze.get_solve_config(key=rng_key)
-
-        # Unpack maze and check structure
+    def test_maze_generation(self, maze_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify DFS maze generation produces valid mazes."""
+        maze = maze_small
+        sc, _ = small_all_puzzle_batches["Maze"][0]
         maze_grid = sc.InstanceContext.Maze_unpacked.reshape((maze.size, maze.size))
-
-        # Should have both walls (True) and paths (False)
-        assert jnp.any(maze_grid)  # Has walls
-        assert jnp.any(~maze_grid)  # Has paths
+        assert jnp.any(maze_grid)
+        assert jnp.any(~maze_grid)
 
 
 class TestPancakeSorting:
@@ -139,83 +121,60 @@ class TestPancakeSorting:
         assert pancake_custom.size == 10
         assert pancake_custom.action_size == 9
 
-    def test_state_generation(self, rng_key):
+    def test_state_generation(self, pancake_small, rng_key):
         """Test solve config and state generation."""
-        pancake = PancakeSorting(size=10)
+        pancake = pancake_small
         sc = pancake.get_solve_config(key=rng_key)
         state = pancake.get_initial_state(sc, key=rng_key)
 
-        # Verify state has stack attribute
         assert hasattr(state, "stack")
         assert state.stack.shape == (pancake.size,)
-
-        # Stack should be a permutation of [1..size]
         sorted_stack = jnp.sort(state.stack)
         expected = jnp.arange(1, pancake.size + 1, dtype=jnp.uint8)
         assert jnp.array_equal(sorted_stack, expected)
 
-    def test_target_state(self, rng_key):
+    def test_target_state(self, pancake_small, rng_key):
         """Test that target state is sorted ascending."""
-        pancake = PancakeSorting(size=10)
+        pancake = pancake_small
         sc = pancake.get_solve_config(key=rng_key)
-
-        target_stack = sc.GoalSpec.stack
         expected = jnp.arange(1, pancake.size + 1, dtype=jnp.uint8)
-        assert jnp.array_equal(target_stack, expected)
+        assert jnp.array_equal(sc.GoalSpec.stack, expected)
 
-    def test_action_strings(self):
+    def test_action_strings(self, pancake_small):
         """Test action_to_string returns valid flip descriptions."""
-        pancake = PancakeSorting(size=10)
+        pancake = pancake_small
         for i in range(pancake.action_size):
             s = pancake.action_to_string(i)
-            assert isinstance(s, str)
-            assert len(s) > 0
-            assert "Flip" in s
+            assert isinstance(s, str) and len(s) > 0 and "Flip" in s
 
-    def test_is_solved(self, rng_key):
+    def test_is_solved(self, pancake_small, rng_key):
         """Test is_solved logic for PancakeSorting."""
-        pancake = PancakeSorting(size=10)
+        pancake = pancake_small
         sc = pancake.get_solve_config(key=rng_key)
-
-        # Target state should be solved
         assert pancake.is_solved(sc, sc.GoalSpec)
-
-        # Random state is unlikely to be solved
         state = pancake.get_initial_state(sc, key=rng_key)
-        # Just verify is_solved returns boolean
         result = pancake.is_solved(sc, state)
         assert isinstance(result, (bool, jnp.bool_)) or (
             hasattr(result, "dtype") and result.dtype == jnp.bool_
         )
 
-    def test_flip_action(self, rng_key):
+    def test_flip_action(self, pancake_small, rng_key):
         """Test that flip actions correctly reverse stack prefixes."""
-        pancake = PancakeSorting(size=5)
+        pancake = pancake_small
         sc = pancake.get_solve_config(key=rng_key)
-
-        # Create a specific known state
-        initial_stack = jnp.array([5, 4, 3, 2, 1], dtype=jnp.uint8)
+        initial_stack = jnp.array([6, 5, 4, 3, 2, 1], dtype=jnp.uint8)
         state = pancake.State(stack=initial_stack)
-
-        # Flip at action index 2: flip_pos = action + 1 = 3
-        # This flips the first 4 elements (indices 0-3): [5,4,3,2] -> [2,3,4,5]
         next_state, cost = pancake.get_actions(sc, state, jnp.asarray(2), filled=True)
-
-        # Cost should be 1.0 (valid move)
         assert cost == 1.0
-
-        # First 4 elements should be reversed
-        expected = jnp.array([2, 3, 4, 5, 1], dtype=jnp.uint8)
+        expected = jnp.array([3, 4, 5, 6, 2, 1], dtype=jnp.uint8)
         assert jnp.array_equal(next_state.stack, expected)
 
-    def test_inverse_action_map(self):
+    def test_inverse_action_map(self, pancake_small):
         """Test that each flip is its own inverse."""
-        pancake = PancakeSorting(size=10)
+        pancake = pancake_small
         inv_map = pancake.inverse_action_map
-
         assert inv_map is not None
         assert len(inv_map) == pancake.action_size
-        # Each action is its own inverse
         assert jnp.array_equal(inv_map, jnp.arange(pancake.action_size))
 
 
@@ -242,44 +201,35 @@ class TestRoom:
         room_invalid = Room(size=12)
         assert (room_invalid.size - 2) % 3 == 0
 
-    def test_state_generation(self, rng_key):
-        """Test solve config and state generation."""
-        room = Room(size=11)
-        sc = room.get_solve_config(key=rng_key)
-        state = room.get_initial_state(sc, key=rng_key)
+    def test_state_generation(self, room_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify solve config and state generation for Room."""
+        room = room_small
+        sc, state = small_all_puzzle_batches["Room"][0]
 
-        # Should inherit Maze structure
         assert hasattr(state, "pos")
         assert state.pos.shape == (2,)
         assert jnp.all(state.pos >= 0)
         assert jnp.all(state.pos < room.size)
 
-    def test_action_strings(self):
+    def test_action_strings(self, room_small):
         """Test action_to_string returns valid directional strings."""
-        room = Room()
+        room = room_small
         expected = ["←", "→", "↑", "↓"]
         for i in range(room.action_size):
             s = room.action_to_string(i)
-            assert isinstance(s, str)
-            assert s in expected
+            assert isinstance(s, str) and s in expected
 
-    def test_is_solved(self, rng_key):
-        """Test is_solved logic for Room."""
-        room = Room(size=11)
-        sc = room.get_solve_config(key=rng_key)
-
-        # Target state should always be solved
+    def test_is_solved(self, room_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify is_solved logic for Room."""
+        room = room_small
+        sc, _ = small_all_puzzle_batches["Room"][0]
         assert room.is_solved(sc, sc.GoalSpec)
 
-    def test_room_structure(self, rng_key):
-        """Test that generated map has proper room structure."""
-        room = Room(size=11, prob_open_extra_door=1.0)
-        sc = room.get_solve_config(key=rng_key)
-
-        # Unpack maze and check structure
+    def test_room_structure(self, room_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify generated map has proper 3x3 room structure."""
+        room = room_small
+        sc, _ = small_all_puzzle_batches["Room"][0]
         maze_grid = sc.InstanceContext.Maze_unpacked.reshape((room.size, room.size))
-
-        # Verify room interiors are carved (not all walls)
         room_dim = room.room_dim
         for r_idx in range(3):
             for c_idx in range(3):
@@ -289,17 +239,13 @@ class TestRoom:
                     room_r_start : room_r_start + room_dim,
                     room_c_start : room_c_start + room_dim,
                 ]
-                # Room interior should be paths (False)
                 assert jnp.all(~room_interior)
 
-    def test_inverse_action_map(self):
+    def test_inverse_action_map(self, room_small):
         """Test that Room inherits Maze's inverse action mapping."""
-        room = Room()
-        inv_map = room.inverse_action_map
-
+        inv_map = room_small.inverse_action_map
         assert inv_map is not None
         assert len(inv_map) == 4
-        # Should match Maze's inverse map
         assert inv_map[0] == 1 and inv_map[1] == 0
         assert inv_map[2] == 3 and inv_map[3] == 2
 
@@ -307,49 +253,39 @@ class TestRoom:
 class TestSokoban:
     """Test suite for Sokoban puzzle."""
 
-    def test_instantiation(self):
+    def test_instantiation(self, sokoban_small):
         """Test Sokoban can be instantiated with correct size."""
-        sokoban = Sokoban()
-        assert sokoban.size == 10  # Fixed size
-        assert sokoban.action_size == 4  # L, R, U, D
+        assert sokoban_small.size == 10
+        assert sokoban_small.action_size == 4
 
     def test_size_constraint(self):
         """Test that non-10 sizes raise assertion error."""
         with pytest.raises(AssertionError):
             Sokoban(size=8)
 
-    def test_state_generation(self, rng_key):
-        """Test solve config and state generation."""
-        sokoban = Sokoban()
-        sc = sokoban.get_solve_config(key=rng_key)
-        state = sokoban.get_initial_state(sc, key=rng_key)
+    def test_state_generation(self, sokoban_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify solve config and state generation for Sokoban."""
+        sokoban = sokoban_small
+        _, state = small_all_puzzle_batches["Sokoban"][0]
 
-        # Verify state has board attribute
         assert hasattr(state, "board_unpacked")
         board = state.board_unpacked
         assert board.shape == (sokoban.size * sokoban.size,)
-
-        # Board should contain player, boxes, walls, and empty cells
         assert jnp.any(board == Sokoban.Object.PLAYER.value)
         assert jnp.any(board == Sokoban.Object.BOX.value)
         assert jnp.any(board == Sokoban.Object.WALL.value)
 
-    def test_action_strings(self):
+    def test_action_strings(self, sokoban_small):
         """Test action_to_string returns valid directional strings."""
-        sokoban = Sokoban()
         expected = ["←", "→", "↑", "↓"]
-        for i in range(sokoban.action_size):
-            s = sokoban.action_to_string(i)
-            assert isinstance(s, str)
-            assert s in expected
+        for i in range(sokoban_small.action_size):
+            s = sokoban_small.action_to_string(i)
+            assert isinstance(s, str) and s in expected
 
-    def test_is_solved_all_boxes(self, rng_key):
-        """Test is_solved with ALL_BOXES_ON_TARGET condition."""
-        sokoban = Sokoban(solve_condition=Sokoban.SolveCondition.ALL_BOXES_ON_TARGET)
-        sc = sokoban.get_solve_config(key=rng_key)
-        state = sokoban.get_initial_state(sc, key=rng_key)
-
-        # Just verify is_solved returns boolean
+    def test_is_solved_all_boxes(self, sokoban_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify is_solved with ALL_BOXES_ON_TARGET."""
+        sokoban = sokoban_small
+        sc, state = small_all_puzzle_batches["Sokoban"][0]
         result = sokoban.is_solved(sc, state)
         assert isinstance(result, (bool, jnp.bool_)) or (
             hasattr(result, "dtype") and result.dtype == jnp.bool_
@@ -361,109 +297,77 @@ class TestSokoban:
             solve_condition=Sokoban.SolveCondition.ALL_BOXES_ON_TARGET_AND_PLAYER_ON_TARGET
         )
         sc = sokoban.get_solve_config(key=rng_key)
-
-        # Target state should be solved
         assert sokoban.is_solved(sc, sc.GoalSpec)
 
-    def test_not_reversible(self):
+    def test_not_reversible(self, sokoban_small):
         """Test that Sokoban is not marked as reversible."""
-        sokoban = Sokoban()
-        assert sokoban.is_reversible is False
+        assert sokoban_small.is_reversible is False
 
-    def test_custom_inverse_neighbours(self, rng_key):
-        """Test that Sokoban has custom get_inverse_neighbours implementation."""
-        sokoban = Sokoban()
-        sc = sokoban.get_solve_config(key=rng_key)
-        state = sokoban.get_initial_state(sc, key=rng_key)
-
-        # Should not raise NotImplementedError
-        inv_states, inv_costs = sokoban.get_inverse_neighbours(sc, state, filled=True)
-
-        # Should return valid structure
+    def test_custom_inverse_neighbours(self, sokoban_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify Sokoban custom get_inverse_neighbours."""
+        sokoban = sokoban_small
+        sc, state = small_all_puzzle_batches["Sokoban"][0]
+        _, inv_costs = sokoban.get_inverse_neighbours(sc, state, filled=True)
         assert inv_costs.shape == (sokoban.action_size,)
 
-    def test_player_position_detection(self, rng_key):
-        """Test that _get_player_position correctly finds the player."""
-        sokoban = Sokoban()
-        sc = sokoban.get_solve_config(key=rng_key)
-        state = sokoban.get_initial_state(sc, key=rng_key)
-
+    def test_player_position_detection(self, sokoban_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify _get_player_position locates the player."""
+        sokoban = sokoban_small
+        _, state = small_all_puzzle_batches["Sokoban"][0]
         x, y = sokoban._get_player_position(state)
-
-        # Verify player is at detected position
         board = state.board_unpacked.reshape((sokoban.size, sokoban.size))
         assert board[x, y] == Sokoban.Object.PLAYER.value
 
-    def test_valid_moves(self, rng_key):
-        """Test that get_actions returns valid moves and costs."""
-        sokoban = Sokoban()
-        sc = sokoban.get_solve_config(key=rng_key)
-        state = sokoban.get_initial_state(sc, key=rng_key)
-
-        # Test all actions
+    def test_valid_moves(self, sokoban_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify get_actions returns finite or inf costs."""
+        sokoban = sokoban_small
+        sc, state = small_all_puzzle_batches["Sokoban"][0]
         for action in range(sokoban.action_size):
-            next_state, cost = sokoban.get_actions(
-                sc, state, jnp.asarray(action), filled=True
+            _, cost = sokoban.get_actions(
+                sc, state, jnp.asarray(action, dtype=jnp.int32), filled=True
             )
-
-            # Cost should be either 1.0 (valid) or inf (invalid)
             assert jnp.isfinite(cost) or jnp.isinf(cost)
 
-    def test_filled_parameter(self, rng_key):
-        """Test that filled=False blocks all moves."""
-        sokoban = Sokoban()
-        sc = sokoban.get_solve_config(key=rng_key)
-        state = sokoban.get_initial_state(sc, key=rng_key)
-
-        # With filled=False, all costs should be inf
+    def test_filled_parameter(self, sokoban_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify filled=False blocks all moves."""
+        sokoban = sokoban_small
+        sc, state = small_all_puzzle_batches["Sokoban"][0]
         for action in range(sokoban.action_size):
-            _, cost = sokoban.get_actions(sc, state, jnp.asarray(action), filled=False)
+            _, cost = sokoban.get_actions(
+                sc, state, jnp.asarray(action, dtype=jnp.int32), filled=False
+            )
             assert jnp.isinf(cost)
 
 
 class TestPuzzleIntegration:
     """Integration tests across multiple puzzles."""
 
-    def test_all_have_action_size(self):
+    def test_all_have_action_size(
+        self, maze_small, pancake_small, room_small, sokoban_small
+    ):
         """Test that all puzzle modules have positive action_size."""
-        puzzles = [Maze(), PancakeSorting(size=10), Room(), Sokoban()]
-        for puzzle in puzzles:
-            assert hasattr(puzzle, "action_size")
-            assert puzzle.action_size > 0
+        for puzzle in (maze_small, pancake_small, room_small, sokoban_small):
+            assert hasattr(puzzle, "action_size") and puzzle.action_size > 0
 
-    def test_all_generate_valid_states(self, rng_key):
-        """Test that all puzzles can generate initial states and solve configs."""
-        puzzles = [Maze(size=11), PancakeSorting(size=10), Room(size=11), Sokoban()]
+    def test_all_generate_valid_states(self, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify Maze, Pancake, Room, Sokoban produce valid inits."""
+        for name in ("Maze", "PancakeSorting", "Room", "Sokoban"):
+            sc, state = small_all_puzzle_batches[name][0]
+            assert sc is not None and state is not None
 
-        for puzzle in puzzles:
-            sc = puzzle.get_solve_config(key=rng_key)
-            state = puzzle.get_initial_state(sc, key=rng_key)
-
-            assert sc is not None
-            assert state is not None
-
-    def test_all_have_string_representations(self, rng_key):
-        """Test that all puzzles support string representations."""
-        puzzles = [Maze(size=11), PancakeSorting(size=10), Room(size=11), Sokoban()]
-
-        for puzzle in puzzles:
-            sc = puzzle.get_solve_config(key=rng_key)
-            state = puzzle.get_initial_state(sc, key=rng_key)
-
+    def test_all_have_string_representations(self, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify string representations across module puzzles."""
+        for name in ("Maze", "PancakeSorting", "Room", "Sokoban"):
+            _, state = small_all_puzzle_batches[name][0]
             state_str = str(state)
-            assert isinstance(state_str, str)
-            assert len(state_str) > 0
+            assert isinstance(state_str, str) and len(state_str) > 0
 
-    def test_all_support_is_solved(self, rng_key):
-        """Test that all puzzles implement is_solved."""
-        puzzles = [Maze(size=11), PancakeSorting(size=10), Room(size=11), Sokoban()]
-
-        for puzzle in puzzles:
-            sc = puzzle.get_solve_config(key=rng_key)
-            state = puzzle.get_initial_state(sc, key=rng_key)
-
+    def test_all_support_is_solved(self, small_all_puzzles, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify is_solved across module puzzles."""
+        for name in ("Maze", "PancakeSorting", "Room", "Sokoban"):
+            puzzle = small_all_puzzles[name]
+            sc, state = small_all_puzzle_batches[name][0]
             result = puzzle.is_solved(sc, state)
-            # Should return boolean-like value
             assert isinstance(result, (bool, jnp.bool_)) or (
                 hasattr(result, "dtype") and result.dtype == jnp.bool_
             )
@@ -484,68 +388,52 @@ class TestDotKnot:
         assert dotknot_custom.color_num == 3
         assert dotknot_custom.action_size == 4
 
-    def test_state_generation(self, rng_key):
+    def test_state_generation(self, dotknot_small, rng_key):
         """Test solve config and state generation."""
-        dotknot = DotKnot(size=10)
+        dotknot = dotknot_small
         sc = dotknot.get_solve_config(key=rng_key)
         state = dotknot.get_initial_state(sc, key=rng_key)
 
-        # Verify state has board attribute
         assert hasattr(state, "board_unpacked")
         assert state.board_unpacked.shape == (dotknot.size * dotknot.size,)
-
-        # Board should contain dot endpoints
         unpacked = state.board_unpacked
-        assert jnp.any(unpacked > 0)  # Has dots
-        assert jnp.any(unpacked <= 2 * dotknot.color_num)  # Has unmerged dots
+        assert jnp.any(unpacked > 0)
+        assert jnp.any(unpacked <= 2 * dotknot.color_num)
 
-    def test_action_strings(self):
+    def test_action_strings(self, dotknot_small):
         """Test action_to_string returns valid directional strings."""
-        dotknot = DotKnot()
         expected = ["←", "→", "↑", "↓"]
-        for i in range(dotknot.action_size):
-            s = dotknot.action_to_string(i)
-            assert isinstance(s, str)
-            assert s in expected
+        for i in range(dotknot_small.action_size):
+            s = dotknot_small.action_to_string(i)
+            assert isinstance(s, str) and s in expected
 
-    def test_is_solved(self, rng_key):
+    def test_is_solved(self, dotknot_small, rng_key):
         """Test is_solved logic for DotKnot."""
-        dotknot = DotKnot(size=10)
+        dotknot = dotknot_small
         sc = dotknot.get_solve_config(key=rng_key)
         state = dotknot.get_initial_state(sc, key=rng_key)
-
-        # Initial state should not be solved (has unmerged dots)
         result = dotknot.is_solved(sc, state)
         assert isinstance(result, (bool, jnp.bool_)) or (
             hasattr(result, "dtype") and result.dtype == jnp.bool_
         )
 
-    def test_valid_moves(self, rng_key):
+    def test_valid_moves(self, dotknot_small, rng_key):
         """Test that get_actions returns valid moves."""
-        dotknot = DotKnot(size=10)
+        dotknot = dotknot_small
         sc = dotknot.get_solve_config(key=rng_key)
         state = dotknot.get_initial_state(sc, key=rng_key)
-
-        # Test all actions
         for action in range(dotknot.action_size):
-            next_state, cost = dotknot.get_actions(
-                sc, state, jnp.asarray(action), filled=True
-            )
-
-            # Cost should be either 1.0 (valid) or inf (invalid)
+            _, cost = dotknot.get_actions(sc, state, jnp.asarray(action), filled=True)
             assert jnp.isfinite(cost) or jnp.isinf(cost)
 
-    def test_get_string_parser(self, rng_key):
+    def test_get_string_parser(self, dotknot_small, rng_key):
         """Test that get_string_parser returns a callable."""
-        dotknot = DotKnot()
+        dotknot = dotknot_small
         parser = dotknot.get_string_parser()
         assert callable(parser)
-
-        # Test that parser works
         sc = dotknot.get_solve_config(key=rng_key)
         state = dotknot.get_initial_state(sc, key=rng_key)
-        result = parser(state)
-        assert isinstance(result, str)
+        assert isinstance(parser(state), str)
 
 
 class TestTowerOfHanoi:
@@ -562,78 +450,56 @@ class TestTowerOfHanoi:
         assert hanoi_custom.num_disks == 7
         assert hanoi_custom.action_size == 6
 
-    def test_state_generation(self, rng_key):
+    def test_state_generation(self, hanoi_small, rng_key):
         """Test solve config and state generation."""
-        hanoi = TowerOfHanoi(size=5)
+        hanoi = hanoi_small
         sc = hanoi.get_solve_config(key=rng_key)
         state = hanoi.get_initial_state(sc, key=rng_key)
-
-        # Verify state has pegs attribute
         assert hasattr(state, "pegs")
         assert state.pegs.shape == (hanoi.num_pegs, hanoi.num_disks + 1)
+        assert state.pegs[0, 0] == hanoi.num_disks
+        assert state.pegs[1, 0] == 0
+        assert state.pegs[2, 0] == 0
 
-        # Initial state should have all disks on first peg
-        assert state.pegs[0, 0] == hanoi.num_disks  # Disk count on first peg
-        assert state.pegs[1, 0] == 0  # No disks on second peg
-        assert state.pegs[2, 0] == 0  # No disks on third peg
-
-    def test_target_state(self, rng_key):
+    def test_target_state(self, hanoi_small, rng_key):
         """Test that target state has all disks on third peg."""
-        hanoi = TowerOfHanoi(size=5)
+        hanoi = hanoi_small
         sc = hanoi.get_solve_config(key=rng_key)
-
-        # Target state should have all disks on third peg
         assert sc.GoalSpec.pegs[2, 0] == hanoi.num_disks
         assert sc.GoalSpec.pegs[0, 0] == 0
         assert sc.GoalSpec.pegs[1, 0] == 0
 
-    def test_action_strings(self):
+    def test_action_strings(self, hanoi_small):
         """Test action_to_string returns valid move descriptions."""
-        hanoi = TowerOfHanoi(size=5)
-        for i in range(hanoi.action_size):
-            s = hanoi.action_to_string(i)
-            assert isinstance(s, str)
-            assert "Move disk from peg" in s
-            assert "to peg" in s
+        for i in range(hanoi_small.action_size):
+            s = hanoi_small.action_to_string(i)
+            assert isinstance(s, str) and "Move disk from peg" in s and "to peg" in s
 
-    def test_is_solved(self, rng_key):
+    def test_is_solved(self, hanoi_small, rng_key):
         """Test is_solved logic for Hanoi."""
-        hanoi = TowerOfHanoi(size=5)
+        hanoi = hanoi_small
         sc = hanoi.get_solve_config(key=rng_key)
-
-        # Target state should be solved
         assert hanoi.is_solved(sc, sc.GoalSpec)
-
-        # Initial state should not be solved
         state = hanoi.get_initial_state(sc, key=rng_key)
         assert not hanoi.is_solved(sc, state)
 
-    def test_valid_moves(self, rng_key):
+    def test_valid_moves(self, hanoi_small, rng_key):
         """Test that get_actions returns valid moves."""
-        hanoi = TowerOfHanoi(size=3)
+        hanoi = hanoi_small
         sc = hanoi.get_solve_config(key=rng_key)
         state = hanoi.get_initial_state(sc, key=rng_key)
-
-        # Test all actions
         for action in range(hanoi.action_size):
-            next_state, cost = hanoi.get_actions(
-                sc, state, jnp.asarray(action), filled=True
-            )
-
-            # Cost should be either 1.0 (valid) or inf (invalid)
+            _, cost = hanoi.get_actions(sc, state, jnp.asarray(action), filled=True)
             assert jnp.isfinite(cost) or jnp.isinf(cost)
 
-    def test_get_string_parser(self, rng_key):
+    def test_get_string_parser(self, hanoi_small, rng_key):
         """Test that get_string_parser returns a callable."""
-        hanoi = TowerOfHanoi()
+        hanoi = hanoi_small
         parser = hanoi.get_string_parser()
         assert callable(parser)
-
-        # Test that parser works
         sc = hanoi.get_solve_config(key=rng_key)
         state = hanoi.get_initial_state(sc, key=rng_key)
-        result = parser(state)
-        assert isinstance(result, str)
+        assert isinstance(parser(state), str)
 
 
 class TestLightsOut:
@@ -649,76 +515,54 @@ class TestLightsOut:
         assert lightsout_custom.size == 5
         assert lightsout_custom.action_size == 25
 
-    def test_state_generation(self, rng_key):
+    def test_state_generation(self, lightsout_small, rng_key):
         """Test solve config and state generation."""
-        lightsout = LightsOut(size=5)
+        lightsout = lightsout_small
         sc = lightsout.get_solve_config(key=rng_key)
         state = lightsout.get_initial_state(sc, key=rng_key)
-
-        # Verify state has board attribute
         assert hasattr(state, "board_unpacked")
         assert state.board_unpacked.shape == (lightsout.size * lightsout.size,)
 
-    def test_target_state(self, rng_key):
+    def test_target_state(self, lightsout_small, rng_key):
         """Test that target state is all lights off."""
-        lightsout = LightsOut(size=5)
-        sc = lightsout.get_solve_config(key=rng_key)
-
-        # Target should have all lights off
+        sc = lightsout_small.get_solve_config(key=rng_key)
         assert jnp.all(sc.GoalSpec.board_unpacked == 0)
 
-    def test_action_strings(self):
+    def test_action_strings(self, lightsout_small):
         """Test action_to_string returns valid strings."""
-        lightsout = LightsOut(size=5)
-        for i in range(min(10, lightsout.action_size)):
-            s = lightsout.action_to_string(i)
-            assert isinstance(s, str)
-            assert len(s) > 0
+        for i in range(min(10, lightsout_small.action_size)):
+            s = lightsout_small.action_to_string(i)
+            assert isinstance(s, str) and len(s) > 0
 
-    def test_is_solved(self, rng_key):
+    def test_is_solved(self, lightsout_small, rng_key):
         """Test is_solved logic for LightsOut."""
-        lightsout = LightsOut(size=5)
-        sc = lightsout.get_solve_config(key=rng_key)
+        sc = lightsout_small.get_solve_config(key=rng_key)
+        assert lightsout_small.is_solved(sc, sc.GoalSpec)
 
-        # Target state should be solved
-        assert lightsout.is_solved(sc, sc.GoalSpec)
-
-    def test_valid_moves(self, rng_key):
+    def test_valid_moves(self, lightsout_small, rng_key):
         """Test that get_actions returns valid moves."""
-        lightsout = LightsOut(size=5)
+        lightsout = lightsout_small
         sc = lightsout.get_solve_config(key=rng_key)
         state = lightsout.get_initial_state(sc, key=rng_key)
-
-        # Test first few actions
         for action in range(min(5, lightsout.action_size)):
-            next_state, cost = lightsout.get_actions(
-                sc, state, jnp.asarray(action), filled=True
-            )
-
-            # All moves should be valid with cost 1.0
+            _, cost = lightsout.get_actions(sc, state, jnp.asarray(action), filled=True)
             assert cost == 1.0
 
-    def test_inverse_action_map(self):
+    def test_inverse_action_map(self, lightsout_small):
         """Test that each action is its own inverse."""
-        lightsout = LightsOut(size=5)
-        inv_map = lightsout.inverse_action_map
-
+        inv_map = lightsout_small.inverse_action_map
         assert inv_map is not None
-        assert len(inv_map) == lightsout.action_size
-        # Each action is its own inverse
-        assert jnp.array_equal(inv_map, jnp.arange(lightsout.action_size))
+        assert len(inv_map) == lightsout_small.action_size
+        assert jnp.array_equal(inv_map, jnp.arange(lightsout_small.action_size))
 
-    def test_get_string_parser(self, rng_key):
+    def test_get_string_parser(self, lightsout_small, rng_key):
         """Test that get_string_parser returns a callable."""
-        lightsout = LightsOut()
+        lightsout = lightsout_small
         parser = lightsout.get_string_parser()
         assert callable(parser)
-
-        # Test that parser works
         sc = lightsout.get_solve_config(key=rng_key)
         state = lightsout.get_initial_state(sc, key=rng_key)
-        result = parser(state)
-        assert isinstance(result, str)
+        assert isinstance(parser(state), str)
 
 
 class TestSlidePuzzle:
@@ -734,84 +578,59 @@ class TestSlidePuzzle:
         assert slide_custom.size == 3
         assert slide_custom.action_size == 4
 
-    def test_state_generation(self, rng_key):
+    def test_state_generation(self, slide_puzzle_small, rng_key):
         """Test solve config and state generation."""
-        slide = SlidePuzzle(size=4)
+        slide = slide_puzzle_small
         sc = slide.get_solve_config(key=rng_key)
         state = slide.get_initial_state(sc, key=rng_key)
-
-        # Verify state has board attribute
         assert hasattr(state, "board_unpacked")
         assert state.board_unpacked.shape == (slide.size * slide.size,)
-
-        # Board should be a permutation of [0..size^2-1]
         sorted_board = jnp.sort(state.board_unpacked)
         expected = jnp.arange(slide.size * slide.size, dtype=jnp.uint8)
         assert jnp.array_equal(sorted_board, expected)
 
-    def test_target_state(self, rng_key):
+    def test_target_state(self, slide_puzzle_small, rng_key):
         """Test that target state is sorted order."""
-        slide = SlidePuzzle(size=4)
+        slide = slide_puzzle_small
         sc = slide.get_solve_config(key=rng_key)
-
-        # Target should be [1, 2, ..., 15, 0]
         expected = jnp.array([*range(1, slide.size**2), 0], dtype=jnp.uint8)
         assert jnp.array_equal(sc.GoalSpec.board_unpacked, expected)
 
-    def test_action_strings(self):
+    def test_action_strings(self, slide_puzzle_small):
         """Test action_to_string returns valid directional strings."""
-        slide = SlidePuzzle()
         expected = ["←", "→", "↑", "↓"]
-        for i in range(slide.action_size):
-            s = slide.action_to_string(i)
-            assert isinstance(s, str)
-            assert s in expected
+        for i in range(slide_puzzle_small.action_size):
+            s = slide_puzzle_small.action_to_string(i)
+            assert isinstance(s, str) and s in expected
 
-    def test_is_solved(self, rng_key):
+    def test_is_solved(self, slide_puzzle_small, rng_key):
         """Test is_solved logic for SlidePuzzle."""
-        slide = SlidePuzzle(size=4)
-        sc = slide.get_solve_config(key=rng_key)
+        sc = slide_puzzle_small.get_solve_config(key=rng_key)
+        assert slide_puzzle_small.is_solved(sc, sc.GoalSpec)
 
-        # Target state should be solved
-        assert slide.is_solved(sc, sc.GoalSpec)
-
-    def test_valid_moves(self, rng_key):
+    def test_valid_moves(self, slide_puzzle_small, rng_key):
         """Test that get_actions returns valid moves."""
-        slide = SlidePuzzle(size=4)
+        slide = slide_puzzle_small
         sc = slide.get_solve_config(key=rng_key)
         state = slide.get_initial_state(sc, key=rng_key)
-
-        # Test all actions
         for action in range(slide.action_size):
-            next_state, cost = slide.get_actions(
-                sc, state, jnp.asarray(action), filled=True
-            )
-
-            # Cost should be either 1.0 (valid) or inf (invalid)
+            _, cost = slide.get_actions(sc, state, jnp.asarray(action), filled=True)
             assert jnp.isfinite(cost) or jnp.isinf(cost)
 
-    def test_inverse_action_map(self):
+    def test_inverse_action_map(self, slide_puzzle_small):
         """Test that SlidePuzzle has correct inverse action mapping."""
-        slide = SlidePuzzle()
-        inv_map = slide.inverse_action_map
+        inv_map = slide_puzzle_small.inverse_action_map
+        assert inv_map is not None and len(inv_map) == 4
+        assert jnp.array_equal(inv_map, jnp.array([1, 0, 3, 2]))
 
-        assert inv_map is not None
-        assert len(inv_map) == 4
-        # Inverse: [R, L, D, U] -> [1, 0, 3, 2]
-        expected = jnp.array([1, 0, 3, 2])
-        assert jnp.array_equal(inv_map, expected)
-
-    def test_get_string_parser(self, rng_key):
+    def test_get_string_parser(self, slide_puzzle_small, rng_key):
         """Test that get_string_parser returns a callable."""
-        slide = SlidePuzzle()
+        slide = slide_puzzle_small
         parser = slide.get_string_parser()
         assert callable(parser)
-
-        # Test that parser works
         sc = slide.get_solve_config(key=rng_key)
         state = slide.get_initial_state(sc, key=rng_key)
-        result = parser(state)
-        assert isinstance(result, str)
+        assert isinstance(parser(state), str)
 
 
 class TestTopSpin:
@@ -829,86 +648,61 @@ class TestTopSpin:
         assert topspin_custom.turnstile_size == 3
         assert topspin_custom.action_size == 3
 
-    def test_state_generation(self, rng_key):
+    def test_state_generation(self, topspin_small, rng_key):
         """Test solve config and state generation."""
-        topspin = TopSpin(size=10)
+        topspin = topspin_small
         sc = topspin.get_solve_config(key=rng_key)
         state = topspin.get_initial_state(sc, key=rng_key)
-
-        # Verify state has permutation attribute
         assert hasattr(state, "permutation")
         assert state.permutation.shape == (topspin.n_discs,)
-
-        # Permutation should be [1..n_discs] in some order
         sorted_perm = jnp.sort(state.permutation)
         expected = jnp.arange(1, topspin.n_discs + 1, dtype=jnp.uint8)
         assert jnp.array_equal(sorted_perm, expected)
 
-    def test_target_state(self, rng_key):
+    def test_target_state(self, topspin_small, rng_key):
         """Test that target state is sorted order."""
-        topspin = TopSpin(size=10)
+        topspin = topspin_small
         sc = topspin.get_solve_config(key=rng_key)
-
-        # Target should be [1, 2, ..., n_discs]
         expected = jnp.arange(1, topspin.n_discs + 1, dtype=jnp.uint8)
         assert jnp.array_equal(sc.GoalSpec.permutation, expected)
 
-    def test_action_strings(self):
+    def test_action_strings(self, topspin_small):
         """Test action_to_string returns valid move descriptions."""
-        topspin = TopSpin(size=10)
-        s0 = topspin.action_to_string(0)
-        s1 = topspin.action_to_string(1)
-        s2 = topspin.action_to_string(2)
-
+        s0 = topspin_small.action_to_string(0)
+        s1 = topspin_small.action_to_string(1)
+        s2 = topspin_small.action_to_string(2)
         assert isinstance(s0, str) and "Shift Left" in s0
         assert isinstance(s1, str) and "Shift Right" in s1
         assert isinstance(s2, str) and "Reverse Turnstile" in s2
 
-    def test_is_solved(self, rng_key):
+    def test_is_solved(self, topspin_small, rng_key):
         """Test is_solved logic for TopSpin."""
-        topspin = TopSpin(size=10)
-        sc = topspin.get_solve_config(key=rng_key)
+        sc = topspin_small.get_solve_config(key=rng_key)
+        assert topspin_small.is_solved(sc, sc.GoalSpec)
 
-        # Target state should be solved
-        assert topspin.is_solved(sc, sc.GoalSpec)
-
-    def test_valid_moves(self, rng_key):
+    def test_valid_moves(self, topspin_small, rng_key):
         """Test that get_actions returns valid moves."""
-        topspin = TopSpin(size=10)
+        topspin = topspin_small
         sc = topspin.get_solve_config(key=rng_key)
         state = topspin.get_initial_state(sc, key=rng_key)
-
-        # Test all actions
         for action in range(topspin.action_size):
-            next_state, cost = topspin.get_actions(
-                sc, state, jnp.asarray(action), filled=True
-            )
-
-            # All moves should be valid with cost 1.0
+            _, cost = topspin.get_actions(sc, state, jnp.asarray(action), filled=True)
             assert cost == 1.0
 
-    def test_inverse_action_map(self):
+    def test_inverse_action_map(self, topspin_small):
         """Test that TopSpin has correct inverse action mapping."""
-        topspin = TopSpin()
-        inv_map = topspin.inverse_action_map
+        inv_map = topspin_small.inverse_action_map
+        assert inv_map is not None and len(inv_map) == 3
+        assert jnp.array_equal(inv_map, jnp.array([1, 0, 2]))
 
-        assert inv_map is not None
-        assert len(inv_map) == 3
-        # Left <-> Right (0 <-> 1), Reverse is self-inverse (2 <-> 2)
-        expected = jnp.array([1, 0, 2])
-        assert jnp.array_equal(inv_map, expected)
-
-    def test_get_string_parser(self, rng_key):
+    def test_get_string_parser(self, topspin_small, rng_key):
         """Test that get_string_parser returns a callable."""
-        topspin = TopSpin()
+        topspin = topspin_small
         parser = topspin.get_string_parser()
         assert callable(parser)
-
-        # Test that parser works
         sc = topspin.get_solve_config(key=rng_key)
         state = topspin.get_initial_state(sc, key=rng_key)
-        result = parser(state)
-        assert isinstance(result, str)
+        assert isinstance(parser(state), str)
 
 
 class TestTSP:
@@ -924,83 +718,59 @@ class TestTSP:
         assert tsp_custom.size == 10
         assert tsp_custom.action_size == 10
 
-    def test_state_generation(self, rng_key):
-        """Test solve config and state generation."""
-        tsp = TSP(size=10)
-        sc = tsp.get_solve_config(key=rng_key)
-        state = tsp.get_initial_state(sc, key=rng_key)
-
-        # Verify state has mask and point attributes
-        assert hasattr(state, "mask_unpacked")
-        assert hasattr(state, "point")
+    def test_state_generation(self, tsp_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify solve config and state generation for TSP."""
+        tsp = tsp_small
+        _, state = small_all_puzzle_batches["TSP"][0]
+        assert hasattr(state, "mask_unpacked") and hasattr(state, "point")
         assert state.mask_unpacked.shape == (tsp.size,)
-
-        # Initial state should have exactly one city visited (the start city)
         assert jnp.sum(state.mask_unpacked) == 1
         assert state.mask_unpacked[state.point]
 
-    def test_solve_config(self, rng_key):
-        """Test solve config generation."""
-        tsp = TSP(size=10)
-        sc = tsp.get_solve_config(key=rng_key)
-
+    def test_solve_config(self, tsp_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify TSP solve config context shapes."""
+        tsp = tsp_small
+        sc, _ = small_all_puzzle_batches["TSP"][0]
         context = sc.InstanceContext
         assert context.points.shape == (tsp.size, 2)
         assert context.distance_matrix.shape == (tsp.size, tsp.size)
         assert context.start.shape == ()
 
-    def test_action_strings(self):
+    def test_action_strings(self, tsp_small):
         """Test action_to_string returns valid city indices."""
-        tsp = TSP(size=10)
-        for i in range(tsp.action_size):
-            s = tsp.action_to_string(i)
-            assert isinstance(s, str)
-            assert len(s) > 0
+        for i in range(tsp_small.action_size):
+            s = tsp_small.action_to_string(i)
+            assert isinstance(s, str) and len(s) > 0
 
-    def test_is_solved(self, rng_key):
-        """Test is_solved logic for TSP."""
-        tsp = TSP(size=10)
-        sc = tsp.get_solve_config(key=rng_key)
-        state = tsp.get_initial_state(sc, key=rng_key)
-
-        # Initial state should not be solved
+    def test_is_solved(self, tsp_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify is_solved logic for TSP."""
+        tsp = tsp_small
+        sc, state = small_all_puzzle_batches["TSP"][0]
         assert not tsp.is_solved(sc, state)
-
-        # Create a solved state (all cities visited)
         solved_mask = jnp.ones(tsp.size, dtype=jnp.bool_)
         solved_state = state.set_unpacked(mask=solved_mask)
         assert tsp.is_solved(sc, solved_state)
 
-    def test_valid_moves(self, rng_key):
-        """Test that get_actions returns valid moves."""
-        tsp = TSP(size=10)
-        sc = tsp.get_solve_config(key=rng_key)
-        state = tsp.get_initial_state(sc, key=rng_key)
-
-        # Test all actions
+    def test_valid_moves(self, tsp_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify get_actions returns finite/inf TSP moves."""
+        tsp = tsp_small
+        sc, state = small_all_puzzle_batches["TSP"][0]
         for action in range(tsp.action_size):
-            next_state, cost = tsp.get_actions(
-                sc, state, jnp.asarray(action), filled=True
+            _, cost = tsp.get_actions(
+                sc, state, jnp.asarray(action, dtype=jnp.int32), filled=True
             )
-
-            # Visiting the already-visited start city should have infinite cost
             if action == state.point:
                 assert jnp.isinf(cost)
             else:
-                # Other cities should have finite cost
                 assert jnp.isfinite(cost)
 
-    def test_get_string_parser(self, rng_key):
-        """Test that get_string_parser returns a callable."""
-        tsp = TSP()
+    def test_get_string_parser(self, tsp_small, small_all_puzzle_batches):
+        """Author: tinker495. Why: Verify TSP string parser renders state."""
+        tsp = tsp_small
         parser = tsp.get_string_parser()
         assert callable(parser)
-
-        # Test that parser works
-        sc = tsp.get_solve_config(key=rng_key)
-        state = tsp.get_initial_state(sc, key=rng_key)
-        result = parser(state)
-        assert isinstance(result, str)
+        _, state = small_all_puzzle_batches["TSP"][0]
+        assert isinstance(parser(state), str)
 
 
 class TestTypeSystem:
@@ -1200,16 +970,29 @@ class TestTypeSystem:
         assert "truck1" in result["truck"]
 
     def test_type_hierarchy_cycle_prevention(self):
-        """Test that type hierarchy handles potential cycles gracefully."""
+        """Author: tinker495.
 
-        class MockDomain:
-            def __init__(self):
-                # Well-formed hierarchy (no cycles)
-                self.types = {"car": "vehicle"}
+        Why: Verifies collect_type_hierarchy terminates without infinite loops
+        on actual cyclic type graphs (2-cycle, 3-cycle, and self-loop) instead
+        of only testing an acyclic hierarchy.
+        """
 
-        domain = MockDomain()
-        parent, ancestors, descendants = collect_type_hierarchy(domain)
+        class Cyclic2Domain:
+            types = {"a": "b", "b": "a"}
 
-        # Verify no infinite loops occurred
-        assert len(ancestors["car"]) == 1
-        assert "vehicle" in ancestors["car"]
+        parent2, ancestors2, descendants2 = collect_type_hierarchy(Cyclic2Domain())
+        assert parent2 == {"a": "b", "b": "a"}
+        assert ancestors2["a"] == {"a", "b"}
+        assert ancestors2["b"] == {"a", "b"}
+        assert descendants2["a"] == {"a", "b"}
+
+        class Cyclic3AndSelfLoopDomain:
+            types = {"t1": "t2", "t2": "t3", "t3": "t1", "self_t": "self_t"}
+
+        parent3, ancestors3, descendants3 = collect_type_hierarchy(
+            Cyclic3AndSelfLoopDomain()
+        )
+        assert "self_t" not in parent3
+        assert parent3 == {"t1": "t2", "t2": "t3", "t3": "t1"}
+        assert ancestors3["t1"] == {"t1", "t2", "t3"}
+        assert descendants3["t1"] == {"t1", "t2", "t3"}
