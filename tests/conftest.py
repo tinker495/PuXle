@@ -271,14 +271,21 @@ def benchmark_instances():
 
 @pytest.fixture(scope="session")
 def small_all_puzzles(
-    small_native_puzzles,
+    small_default_ctor_puzzles,
     pddl_small,
     cayley_perm_small,
     cayley_matrix_small,
     world_model_small,
 ):
+    """Author: tinker495.
+
+    Why: Expose all 16 default-constructible native puzzles (11 base + 5
+    *Random/*Hard variants) plus all 4 external adapter configurations from
+    one session-cached registry so immutability, contract, and metadata suites
+    cover every Puzzle subclass without repeating initialization.
+    """
     return {
-        **small_native_puzzles,
+        **small_default_ctor_puzzles,
         "PDDL": pddl_small,
         "CayleyPuzzlePerm": cayley_perm_small,
         "CayleyPuzzleMatrix": cayley_matrix_small,

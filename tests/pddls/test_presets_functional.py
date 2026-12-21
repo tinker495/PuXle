@@ -113,37 +113,37 @@ def _bfs_reaches_goal(env: PDDL, solve_config, initial_state, max_depth: int) ->
     return False
 
 
-# Author: tinker495 — Exhaustive BFS across 20 grounded PDDL presets dominates
-# local pytest wall time; marked `slow` so local `-m "not slow"` stays fast
-# while merge CI (`pytest tests -ra`) runs every preset unconditionally.
-@pytest.mark.slow
+# Author: tinker495.
+# Why: Run one fast representative S-01 BFS solvability check per PDDL domain
+# (5 presets, reusing session-cached pddl_s01_presets) in Tier 1 PR CI while
+# keeping the 15 larger S-02..04 BFS sweeps marked `slow` for slow-tests.yml.
 @pytest.mark.parametrize(
     "domain, problem, max_depth",
     [
         ("blocksworld", "bw-S-01", 6),
-        ("blocksworld", "bw-S-02", 10),
-        ("blocksworld", "bw-S-03", 16),
-        ("blocksworld", "bw-S-04", 24),
+        pytest.param("blocksworld", "bw-S-02", 10, marks=pytest.mark.slow),
+        pytest.param("blocksworld", "bw-S-03", 16, marks=pytest.mark.slow),
+        pytest.param("blocksworld", "bw-S-04", 24, marks=pytest.mark.slow),
         ("gripper", "gr-S-01", 8),
-        ("gripper", "gr-S-02", 12),
-        ("gripper", "gr-S-03", 16),
-        ("gripper", "gr-S-04", 22),
+        pytest.param("gripper", "gr-S-02", 12, marks=pytest.mark.slow),
+        pytest.param("gripper", "gr-S-03", 16, marks=pytest.mark.slow),
+        pytest.param("gripper", "gr-S-04", 22, marks=pytest.mark.slow),
         ("logistics", "lg-S-01", 12),
-        ("logistics", "lg-S-02", 18),
-        ("logistics", "lg-S-03", 22),
-        ("logistics", "lg-S-04", 30),
+        pytest.param("logistics", "lg-S-02", 18, marks=pytest.mark.slow),
+        pytest.param("logistics", "lg-S-03", 22, marks=pytest.mark.slow),
+        pytest.param("logistics", "lg-S-04", 30, marks=pytest.mark.slow),
         ("rovers", "rv-S-01", 10),
-        ("rovers", "rv-S-02", 16),
-        ("rovers", "rv-S-03", 22),
-        ("rovers", "rv-S-04", 30),
+        pytest.param("rovers", "rv-S-02", 16, marks=pytest.mark.slow),
+        pytest.param("rovers", "rv-S-03", 22, marks=pytest.mark.slow),
+        pytest.param("rovers", "rv-S-04", 30, marks=pytest.mark.slow),
         ("satellite", "st-S-01", 8),
-        ("satellite", "st-S-02", 14),
-        ("satellite", "st-S-03", 18),
-        ("satellite", "st-S-04", 26),
+        pytest.param("satellite", "st-S-02", 14, marks=pytest.mark.slow),
+        pytest.param("satellite", "st-S-03", 18, marks=pytest.mark.slow),
+        pytest.param("satellite", "st-S-04", 26, marks=pytest.mark.slow),
     ],
 )
-def test_presets_bfs_solves_within_bounds(domain, problem, max_depth):
-    env = PDDL(domain, problem)
+def test_presets_bfs_solves_within_bounds(pddl_s01_presets, domain, problem, max_depth):
+    env = pddl_s01_presets.get((domain, problem)) or PDDL(domain, problem)
     solve_config, initial_state = env.get_inits(jax.random.PRNGKey(0))
 
     assert _bfs_reaches_goal(env, solve_config, initial_state, max_depth), (

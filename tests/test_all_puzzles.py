@@ -196,15 +196,15 @@ class TestPuzzleValidation:
                 ), name
                 assert np.isinf(costs_blocked_np[action_idx]), name
 
-    @pytest.mark.slow
-    def test_get_neighbours_matches_get_actions(self, puzzle_instances, rng_key):
+    def test_get_neighbours_matches_get_actions(self, puzzle_instances, puzzle_inits):
         """Author: tinker495.
 
         Why: Exhaustively cross-checks get_neighbours against per-action
-        get_actions for every action of every discovered puzzle under slow tier.
+        get_actions for every action of every discovered puzzle in Tier 1 PR CI
+        using session-cached small fixtures and initial states.
         """
         for name, puzzle in puzzle_instances.items():
-            solve_config, initial_state = puzzle.get_inits(key=rng_key)
+            solve_config, initial_state = puzzle_inits[name]
 
             neighbours_filled, costs_filled = puzzle.get_neighbours(
                 solve_config, initial_state, filled=True
@@ -380,15 +380,15 @@ class TestPuzzleValidation:
             assert isinstance(puzzle.fixed_target, bool), name
             assert isinstance(puzzle.is_reversible, bool), name
 
-    @pytest.mark.slow
-    def test_inverse_actions(self, puzzle_instances, rng_key):
+    def test_inverse_actions(self, puzzle_instances, puzzle_inits):
         """Author: tinker495.
 
-        Why: Verifies full inverse-neighbour round-trips across all discovered
-        puzzles under slow tier.
+        Why: Verifies full inverse-neighbour round-trips, custom inverse
+        implementations, and NotImplementedError contracts across all discovered
+        puzzles in Tier 1 PR CI using session-cached small fixtures.
         """
         for name, puzzle in puzzle_instances.items():
-            solve_config, initial_state = puzzle.get_inits(key=rng_key)
+            solve_config, initial_state = puzzle_inits[name]
 
             if puzzle.is_reversible:
                 neighbors, costs = puzzle.get_neighbours(

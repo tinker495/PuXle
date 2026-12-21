@@ -1,7 +1,9 @@
 # Author: tinker495.
-# Why: Verify core Puzzle operations never mutate inputs in place across an
-# explicit, deduplicated set of instantiable small puzzles (eliminating the
-# duplicate Maze discovery and 23 adapter/capability skips).
+# Why: Verify core Puzzle operations never mutate inputs in place across all 16
+# default-constructible native puzzles (including *Random/*Hard variants such as
+# LightsOutRandom and SlidePuzzleRandom that override get_initial_state) plus
+# all 4 external adapter configurations, eliminating duplicate Maze discovery
+# and 23 adapter/capability skips while reusing session-cached small fixtures.
 
 from __future__ import annotations
 
@@ -12,15 +14,20 @@ import pytest
 
 ALL_PUZZLE_KEYS = [
     "SlidePuzzle",
+    "SlidePuzzleHard",
+    "SlidePuzzleRandom",
     "LightsOut",
+    "LightsOutRandom",
     "Maze",
     "PancakeSorting",
     "TSP",
     "RubiksCube",
+    "RubiksCubeRandom",
     "TowerOfHanoi",
     "DotKnot",
     "TopSpin",
     "Sokoban",
+    "SokobanHard",
     "Room",
     "PDDL",
     "CayleyPuzzlePerm",
@@ -30,13 +37,18 @@ ALL_PUZZLE_KEYS = [
 
 TARGET_PUZZLE_KEYS = [
     "SlidePuzzle",
+    "SlidePuzzleHard",
+    "SlidePuzzleRandom",
     "LightsOut",
+    "LightsOutRandom",
     "Maze",
     "PancakeSorting",
     "RubiksCube",
+    "RubiksCubeRandom",
     "TowerOfHanoi",
     "TopSpin",
     "Sokoban",
+    "SokobanHard",
     "Room",
     "CayleyPuzzlePerm",
     "CayleyPuzzleMatrix",
@@ -45,12 +57,17 @@ TARGET_PUZZLE_KEYS = [
 
 INVERSE_PUZZLE_KEYS = [
     "SlidePuzzle",
+    "SlidePuzzleHard",
+    "SlidePuzzleRandom",
     "LightsOut",
+    "LightsOutRandom",
     "Maze",
     "PancakeSorting",
     "RubiksCube",
+    "RubiksCubeRandom",
     "TopSpin",
     "Sokoban",
+    "SokobanHard",
     "Room",
     "CayleyPuzzlePerm",
     "CayleyPuzzleMatrix",
