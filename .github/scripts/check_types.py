@@ -19,6 +19,31 @@ from urllib.parse import unquote, urlsplit
 
 EDITABLE_DEPENDENCY_PACKAGES: tuple[str, ...] = ("xtructure",)
 
+_SYNC_ENV_OVERRIDES: frozenset[str] = frozenset(
+    {
+        "UV_ALL_EXTRAS",
+        "UV_ALL_GROUPS",
+        "UV_DEFAULT_GROUPS",
+        "UV_EXTRA",
+        "UV_FROZEN",
+        "UV_GROUP",
+        "UV_INEXACT",
+        "UV_LOCKED",
+        "UV_NO_DEFAULT_GROUPS",
+        "UV_NO_DEV",
+        "UV_NO_EDITABLE",
+        "UV_NO_GROUP",
+        "UV_NO_INSTALL_LOCAL",
+        "UV_NO_INSTALL_PACKAGE",
+        "UV_NO_INSTALL_PROJECT",
+        "UV_NO_INSTALL_WORKSPACE",
+        "UV_NO_SYNC",
+        "UV_ONLY_DEV",
+        "UV_ONLY_GROUP",
+        "VIRTUAL_ENV",
+    }
+)
+
 
 class Diagnostic(TypedDict):
     path: str
@@ -117,21 +142,17 @@ def _site_packages_has_project(package_name: str = "puxle") -> bool:
     return False
 
 
-def _can_reuse_current_interpreter(root: Path, target: Path) -> bool:
-    """Reuse sys.executable when dependencies match and no puxle install contaminates site-packages."""
-    if _site_packages_has_project("puxle"):
-        return False
-    for filename in ("pyproject.toml", "uv.lock"):
-        root_file = root / filename
-        target_file = target / filename
-        if not root_file.is_file() or not target_file.is_file():
-            return False
-        if root_file.read_bytes() != target_file.read_bytes():
-            return False
-    return True
+def _uv_sync_env(env_dir: Path) -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _SYNC_ENV_OVERRIDES
+    }
+    env["UV_PROJECT_ENVIRONMENT"] = str(env_dir)
+    return env
 
 
-def target_interpreter(target: Path) -> Path:
+def _target_sync_command(target: Path, *, check_only: bool = False) -> list[str]:
     manifest = tomllib.loads((target / "pyproject.toml").read_text())
     command = [
         "uv",
@@ -146,11 +167,6 @@ def target_interpreter(target: Path) -> Path:
     ]
     if (target / "uv.lock").is_file():
         command.append("--locked")
-        print("Target dependencies: using the target revision's uv.lock", flush=True)
-    else:
-        print(
-            "Target has no uv.lock; resolving its dependency declarations", flush=True
-        )
     if "dependency-groups" in manifest and "dev" in manifest["dependency-groups"]:
         command.extend(["--group", "dev"])
     elif (
@@ -158,10 +174,64 @@ def target_interpreter(target: Path) -> Path:
         and "dev" in manifest["project"]["optional-dependencies"]
     ):
         command.extend(["--extra", "dev"])
+    if check_only:
+        command.extend(["--check", "--offline"])
+    return command
+
+
+def _can_reuse_current_interpreter(root: Path, target: Path) -> bool:
+    """Reuse sys.executable only when its isolated venv matches target's uv.lock."""
+    prefix = Path(sys.prefix).resolve()
+    if prefix == Path(sys.base_prefix).resolve():
+        return False
+    pyvenv_cfg = prefix / "pyvenv.cfg"
+    if not pyvenv_cfg.is_file():
+        return False
+    for line in pyvenv_cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+        key, sep, value = line.partition("=")
+        if (
+            sep
+            and key.strip().lower() == "include-system-site-packages"
+            and value.strip().lower() == "true"
+        ):
+            return False
+    if _site_packages_has_project("puxle"):
+        return False
+    if _editable_search_paths(Path(sys.executable)):
+        return False
+    for filename in ("pyproject.toml", "uv.lock"):
+        root_file = root / filename
+        target_file = target / filename
+        if not root_file.is_file() or not target_file.is_file():
+            return False
+        if root_file.read_bytes() != target_file.read_bytes():
+            return False
+    try:
+        result = subprocess.run(
+            _target_sync_command(target, check_only=True),
+            cwd=target,
+            env=_uv_sync_env(prefix),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, tomllib.TOMLDecodeError, KeyError):
+        return False
+    return result.returncode == 0
+
+
+def target_interpreter(target: Path) -> Path:
+    command = _target_sync_command(target, check_only=False)
+    if (target / "uv.lock").is_file():
+        print("Target dependencies: using the target revision's uv.lock", flush=True)
+    else:
+        print(
+            "Target has no uv.lock; resolving its dependency declarations", flush=True
+        )
     subprocess.run(
         command,
         cwd=target,
-        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(target / ".venv")},
+        env=_uv_sync_env(target / ".venv"),
         check=True,
     )
     return target / ".venv" / "bin" / "python"
