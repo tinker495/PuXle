@@ -28,7 +28,6 @@ dependencies = [
     "flax>=0.11.2",
     "huggingface-hub>=0.20.0",
     "jax>=0.11.2",
-    "jax[cuda]>=0.11.2; sys_platform == 'linux'",
     "numpy>=2.2.0",
     "opencv-python-headless>=4.10.0",
     "optax>=0.2.9",
@@ -49,21 +48,24 @@ Issues = "https://github.com/tinker495/PuXle/issues"
 puxle = "puxle.cli:main"
 
 [project.optional-dependencies]
+cuda = ["jax[cuda]>=0.11.2"]
 docs = [
     "sphinx>=7.0",
     "furo",
     "sphinx-autodoc-typehints",
     "myst-parser",
 ]
+tpu = ["jax[tpu]>=0.11.2"]
 
 [tool.setuptools]
 include-package-data = true
 
 [dependency-groups]
+cuda = ["jax[cuda]>=0.11.2; sys_platform == 'linux'"]
 dev = [
     "pre-commit>=3.0.0",
     "pytest>=7.0.0",
-    "pytest-cov>=4.0.0",
+    "pytest-timeout",
     "ruff>=0.15.0",
     "ty==1.2.0",
 ]
@@ -83,11 +85,13 @@ puxle = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "."]
+testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-v --tb=short --maxfail=1"
+addopts = "-ra --tb=short --strict-markers"
 markers = [
-    "slow: exhaustive or long-running tests (run in CI; exclude locally with -m 'not slow')",
+    "slow: exhaustive or long-running tests (run post-merge/nightly or explicitly)",
+    "gpu: tests requiring a physical CUDA GPU (run serially outside CPU PR CI)",
+    "multi_device: CPU multi-device tests requiring XLA_FLAGS=--xla_force_host_platform_device_count=4",
 ]
 
 [tool.ruff]
@@ -103,3 +107,16 @@ per-file-ignores = { "__init__.py" = ["F401"] }
 
 [tool.ruff.lint.isort]
 known-first-party = ["puxle"]
+
+[tool.uv]
+default-groups = ["dev", "cuda"]
+conflicts = [
+    [
+        { extra = "cuda" },
+        { extra = "tpu" },
+    ],
+    [
+        { group = "cuda" },
+        { extra = "tpu" },
+    ],
+]

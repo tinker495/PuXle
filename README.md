@@ -30,13 +30,33 @@ Full API documentation is automatically built and deployed to **[GitHub Pages](h
 
 ## 📦 Installation
 
-Add the latest GitHub revision to a uv project (all runtime features — classic
-puzzles, PDDL, Cayley, world models, visualization, and Linux `jax[cuda]` — are
-included by default):
+`puxle` ships a single package, runtime path, and public API across GPU, TPU, and CPU. All runtime features (classic puzzles, PDDL, Cayley, world models, visualization) are included by default, while accelerator backend plugins are separated into `cuda` and `tpu` optional extras so installing `puxle[tpu]` or plain `puxle` never pulls `jax-cuda*` or `nvidia-*` wheels:
+
+- **Linux GPU (CUDA):**
+
+```bash
+uv add "puxle[cuda] @ git+https://github.com/tinker495/PuXle.git@main"
+# or with pip
+pip install "puxle[cuda] @ git+https://github.com/tinker495/PuXle.git@main"
+```
+
+- **Cloud TPU VM (fresh environment):**
+
+```bash
+uv add "puxle[tpu] @ git+https://github.com/tinker495/PuXle.git@main"
+# or with pip
+pip install "puxle[tpu] @ git+https://github.com/tinker495/PuXle.git@main"
+```
+
+- **Pre-installed TPU JAX or CPU / macOS / Windows:**
 
 ```bash
 uv add "puxle @ git+https://github.com/tinker495/PuXle.git@main"
+# or with pip
+pip install "puxle @ git+https://github.com/tinker495/PuXle.git@main"
 ```
+
+> **Note:** `[tool.uv].conflicts` is enforced only when working directly inside the `PuXle` repository with `uv`. Never request `cuda` and `tpu` together (for example `puxle[cuda,tpu]`) in any package manager.
 
 Optional documentation extra:
 
@@ -44,13 +64,17 @@ Optional documentation extra:
 uv add "puxle[docs] @ git+https://github.com/tinker495/PuXle.git@main"
 ```
 
-For development from a checkout:
+For local development from a checkout (defaults to Linux CUDA via `[tool.uv].default-groups = ["dev", "cuda"]`):
 
 ```bash
 git clone https://github.com/tinker495/PuXle.git
 cd PuXle
-uv sync --group dev
+uv sync                                       # dev + Linux CUDA (default)
+# uv sync --locked --no-default-groups --group dev  # CUDA-free CPU CI/dev env
+# uv sync --no-group cuda --extra tpu               # CUDA-free TPU dev env
 ```
+
+Pass `--no-sync` to `uv run` when preserving a CPU-only or TPU-only environment so `uv` does not re-sync `default-groups`.
 
 Puzzle utilities are available through the package CLI:
 
@@ -243,14 +267,14 @@ class CustomPuzzle(Puzzle):
 
 ## 🧪 Testing
 
-Run the test suite:
+Run the fast PR-tier test suite:
 ```bash
-pytest tests/
+uv run --no-sync pytest tests -ra -m "not slow and not gpu and not multi_device"
 ```
 
-Run with coverage:
+Run the exhaustive slow suite:
 ```bash
-pytest --cov=puxle tests/
+uv run --no-sync pytest tests -ra -m "slow and not gpu"
 ```
 
 ## 📄 License

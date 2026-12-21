@@ -1,9 +1,9 @@
 name: Notify Downstream Lock Sync
 
 on:
-  push:
-    branches:
-      - main
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
   workflow_dispatch:
 
 permissions: {}
@@ -11,6 +11,11 @@ permissions: {}
 jobs:
   dispatch:
     name: Dispatch downstream lock sync
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -42,7 +47,7 @@ jobs:
         if: steps.check-app-creds.outputs.configured == 'true'
         env:
           DISPATCH_TOKEN: ${{ steps.app-token.outputs.token }}
-          UPSTREAM_SHA: ${{ github.sha }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           echo "Dispatching upstream-main-updated to tinker495/JAxtar (sha=$UPSTREAM_SHA)"
           curl -sSL --fail-with-body -X POST \

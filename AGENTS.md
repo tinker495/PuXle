@@ -33,7 +33,10 @@ benchmarking or submitting the change. Before sign-off, apply the
 This repository owns its dependency updates and CI configuration. Git
 dependencies on related repositories always track `@main`; `uv.lock` records
 the resolved commits and `.github/scripts/check_runtime_contracts.py` verifies
-default Linux CUDA packaging, export resolution, and lockfile contracts in CI.
+separated accelerator packaging (`jax` base with `cuda`/`tpu` extras, local
+`uv sync` defaulting to Linux `cuda` via `default-groups`, and
+`uv sync --locked --no-default-groups --group dev` for CPU CI), export
+resolution, and lockfile contracts in CI.
 A sibling editable checkout is not required.
 
 Run the existing lint/format hooks, ty new-diagnostics comparison, and CPU
@@ -41,8 +44,8 @@ tests on each PR's latest commit as merge-required checks. Compare types against
 the actual PR target revision, including a stacked PR's parent. Existing errors
 remain visible: a passing new-diagnostics gate is distinct from a full type-check
 pass. Product code is the initial typing scope; tests and documentation examples
-are deferred. Run `uv run ty check` to inspect the full report and
-`uv run python .github/scripts/check_types.py --base origin/main` for the PR gate.
+are deferred. Run `uv run --no-sync ty check` to inspect the full report and
+`uv run --no-sync python .github/scripts/check_types.py --base origin/main` for the PR gate.
 
 Performance benchmarks and GPU/kernel/compiler validation run manually when the
 user chooses, outside merge-required CI. For a performance experiment, agree on
