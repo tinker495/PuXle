@@ -9,9 +9,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from xtructure import FieldDescriptor, Xtructurable
 
 import puxle.puzzles as puzzles_module
-from puxle.core.puzzle_base import Puzzle
+from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
 from tests._contracts import assert_trees_equal
 
 _SMALL_VARIANT_KWARGS: dict[str, dict[str, object]] = {
@@ -92,3 +93,51 @@ def test_action_contract(
         assert np.array_equal(np.asarray(c_i), n_costs_np[i]), (
             f"{name}: get_actions cost mismatch at action {i}"
         )
+
+
+class _NoOpPuzzle(Puzzle):
+    """Smallest concrete puzzle whose action count is set by the caller."""
+
+    def __init__(self, action_size: int):
+        self.action_size = action_size
+        super().__init__()
+
+    def define_state_class(self):
+        class State(Xtructurable):
+            pos: FieldDescriptor.scalar(dtype=jnp.int32)
+
+        return State
+
+    def export_metadata(self) -> PuzzleMetadata:
+        return PuzzleMetadata("NoOp", self.action_size, {})
+
+    def get_solve_config(self, key=None, data=None):
+        return self.SolveConfig(
+            InstanceContext=self.InstanceContext(),
+            GoalSpec=self.State(pos=jnp.array(0, dtype=jnp.int32)),
+        )
+
+    def get_initial_state(self, solve_config, key=None, data=None):
+        return solve_config.GoalSpec
+
+    def _apply(self, solve_config, state, action):
+        return state, 1.0
+
+    def get_string_parser(self):
+        return lambda state, **kwargs: str(state.pos)
+
+    def get_img_parser(self):
+        return lambda state, **kwargs: np.zeros((1, 1, 3), dtype=np.uint8)
+
+
+def test_action_size_leaves_an_id_for_no_action():
+    """Author: tinker495.
+
+    Why: Consumers store action ids as Puzzle.ACTION_DTYPE and reserve its largest
+    value for "no action". 65,535 actions use ids 0..65,534 and leave 65,535 free;
+    one more action collides with the reserved id and corrupted solution paths in
+    tinker495/JAxtar#329. PuXle owns this limit, so it is tested only here.
+    """
+    assert _NoOpPuzzle(65_535).action_size == 65_535
+    with pytest.raises(ValueError, match="action_size=65536"):
+        _NoOpPuzzle(65_536)

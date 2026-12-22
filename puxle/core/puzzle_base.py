@@ -99,6 +99,8 @@ class Puzzle(ABC):
     the single-action kernel.
 
     Attributes:
+        ACTION_DTYPE: Dtype for storing action ids. Its largest value is reserved for
+            "no action", so it also bounds ``action_size``.
         action_size: Number of discrete actions available in this puzzle.
         State: The ``Xtructurable`` subclass representing states (set during ``__init__``).
         InstanceContext: The ``Xtructurable`` subclass for action validity,
@@ -108,6 +110,7 @@ class Puzzle(ABC):
         SolveConfig: The fixed two-child ``Xtructurable`` configuration class.
     """
 
+    ACTION_DTYPE = jnp.uint16
     action_size: int = None
     renderer_host_inputs: bool = True
 
@@ -211,7 +214,8 @@ class Puzzle(ABC):
         4. Validates ``action_size`` and pre-computes the inverse-action permutation.
 
         Raises:
-            ValueError: If ``action_size`` is still ``None`` after subclass init.
+            ValueError: If ``action_size`` is still ``None`` after subclass init, or
+                exceeds the ids :attr:`ACTION_DTYPE` can store.
         """
         super().__init__()
         self.data_init()
@@ -266,6 +270,12 @@ class Puzzle(ABC):
         if self.action_size is None:
             raise ValueError(
                 f"{self.__class__.__name__} must define `action_size` before calling Puzzle.__init__"
+            )
+        max_action_size = int(jnp.iinfo(self.ACTION_DTYPE).max)
+        if self.action_size > max_action_size:
+            raise ValueError(
+                f"{self.__class__.__name__} has action_size={self.action_size}, "
+                f"but action ids support at most {max_action_size} actions."
             )
 
         # _inverse_action_permutation is either None or an array of indices such that
