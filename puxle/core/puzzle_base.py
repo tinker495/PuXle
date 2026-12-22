@@ -141,25 +141,34 @@ class Puzzle(ABC):
         return self.inverse_action_map is not None
 
     @property
-    def is_left_invariant_group(self) -> bool:
+    def group_identity_config(self) -> Optional[Xtructurable]:
         """
-        Whether the distance covered by an action sequence is independent of its start state.
+        Returns the ``SolveConfig`` whose goal is the group identity ``e``, or None if the
+        states do not form a left-invariant group.
 
-        Return ``True`` only when all of the following hold:
+        Provide it only when all of the following hold:
 
-        1. The goal is a single state that can serve as the group identity ``e``.
-        2. Every action is valid in every state, with a finite cost ``c(a)`` that does not
-           depend on the state.
-        3. States represent group elements faithfully: ``e·w == e·w'`` implies
+        1. Every action is valid in every state, with a finite cost ``c(a)`` that does not
+           depend on the state or the solve config.
+        2. States represent group elements faithfully: ``e·w == e·w'`` implies
            ``s·w == s·w'`` for every state ``s`` and action sequences ``w`` and ``w'``.
            Hence ``d*(s, s·w) == d*(e, e·w)``.
 
-        Consumers use this to replace part of any trajectory with a shorter sequence found
-        from the goal. A puzzle whose states merge distinct group elements, such as a cube
-        with interchangeable same-color centers, breaks the third condition and must return
-        ``False``; otherwise those consumers produce distances below the true optimum.
+        Consumers walk from this goal to learn exact distances for short action sequences,
+        then reuse them at any point of any trajectory. A puzzle whose states merge distinct
+        group elements, such as a cube with interchangeable same-color centers, breaks the
+        second condition and must return None; otherwise those consumers produce distances
+        below the true optimum.
         """
-        return False
+        return None
+
+    @property
+    def is_left_invariant_group(self) -> bool:
+        """
+        Indicates whether the distance covered by an action sequence is independent of its
+        start state. This is true if a group_identity_config is provided.
+        """
+        return self.group_identity_config is not None
 
     State = InstanceContext = GoalSpec = SolveConfig = Xtructurable
 

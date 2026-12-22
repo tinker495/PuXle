@@ -428,22 +428,30 @@ class CayleyPuzzle(Puzzle):
         return states, jnp.ones(self.action_size)
 
     @property
-    def is_left_invariant_group(self) -> bool:
+    def group_identity_config(self) -> Optional[Puzzle.SolveConfig]:
         """
-        Whether the central state has a trivial stabilizer under invertible generators.
+        Return the central-state config when its stabilizer is trivial and generators invert.
 
         Repeated tokens or a singular central matrix give a Schreier quotient graph, where
         one state stands for several group elements.
         """
+        central = self._central_state_np
         if self._generators_type == _GENERATORS_TYPE_PERMUTATION:
-            if np.unique(self._central_state_np).size != self._state_length:
-                return False
-            identity = np.arange(self._state_length)
-            return bool(np.all(np.sort(self._perms_np, axis=1) == identity))
-        if self._m != self._n:
-            return False
-        matrices = (self._central_state_np.reshape(self._m, self._n), *self._mats_np)
-        return all(gcd(_det_int(mat.tolist()), self._modulo) == 1 for mat in matrices)
+            positions = np.arange(self._state_length)
+            is_group = np.unique(central).size == self._state_length and np.all(
+                np.sort(self._perms_np, axis=1) == positions
+            )
+        else:
+            # Moves reduce entries modulo ``modulo``, so an unreduced goal is unreachable.
+            is_group = (
+                self._m == self._n
+                and np.all((central >= 0) & (central < self._modulo))
+                and all(
+                    gcd(_det_int(mat.tolist()), self._modulo) == 1
+                    for mat in (central.reshape(self._m, self._n), *self._mats_np)
+                )
+            )
+        return CayleyPuzzle.get_solve_config(self) if is_group else None
 
     @property
     def inverse_action_map(self) -> Optional[jnp.ndarray]:

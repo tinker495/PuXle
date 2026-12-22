@@ -129,9 +129,9 @@ class LightsOut(Puzzle):
         return action_to_char(action)
 
     @property
-    def is_left_invariant_group(self) -> bool:
-        """Presses XOR fixed masks, so boards form an abelian group."""
-        return True
+    def group_identity_config(self) -> Puzzle.SolveConfig:
+        """Presses XOR fixed masks, so boards form an abelian group with the dark board as e."""
+        return LightsOut.get_solve_config(self)
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:

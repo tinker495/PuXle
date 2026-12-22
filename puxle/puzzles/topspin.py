@@ -165,9 +165,11 @@ class TopSpin(Puzzle):
                 raise ValueError(f"Invalid action: {action}")
 
     @property
-    def is_left_invariant_group(self) -> bool:
-        """Rotations and turnstile flips act on a permutation of distinct tokens."""
-        return True
+    def group_identity_config(self) -> Puzzle.SolveConfig | None:
+        """Rotations and turnstile flips act on a permutation of tokens, faithful while ``TYPE`` keeps them distinct."""
+        if self.n_discs > jnp.iinfo(TYPE).max + 1:
+            return None
+        return self.get_solve_config()
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:
