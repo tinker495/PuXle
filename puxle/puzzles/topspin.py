@@ -165,6 +165,11 @@ class TopSpin(Puzzle):
                 raise ValueError(f"Invalid action: {action}")
 
     @property
+    def is_left_invariant_group(self) -> bool:
+        """Rotations and turnstile flips act on a permutation of distinct tokens."""
+        return True
+
+    @property
     def inverse_action_map(self) -> jnp.ndarray | None:
         """
         Defines the inverse action mapping for TopSpin.

@@ -252,6 +252,11 @@ class PancakeSorting(Puzzle):
         return f"Flip at position {action + 1}"
 
     @property
+    def is_left_invariant_group(self) -> bool:
+        """Prefix reversals act on a permutation of distinct pancakes."""
+        return True
+
+    @property
     def inverse_action_map(self) -> jnp.ndarray | None:
         """
         Defines the inverse action mapping for PancakeSorting.

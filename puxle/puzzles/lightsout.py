@@ -129,6 +129,11 @@ class LightsOut(Puzzle):
         return action_to_char(action)
 
     @property
+    def is_left_invariant_group(self) -> bool:
+        """Presses XOR fixed masks, so boards form an abelian group."""
+        return True
+
+    @property
     def inverse_action_map(self) -> jnp.ndarray | None:
         """
         Defines the inverse action mapping for LightsOut.

@@ -461,6 +461,17 @@ class RubiksCube(Puzzle):
         return self.State.from_unpacked(shape=(24,), faces=sym_flat)
 
     @property
+    def is_left_invariant_group(self) -> bool:
+        """
+        Whether sticker states identify cube elements up to unobservable center twists.
+
+        Up to size 3 every movable piece has a unique color set. Larger cubes in color mode
+        have interchangeable same-color centers, so equal states can respond differently to
+        the same moves relative to another state. Tile IDs keep every piece distinct.
+        """
+        return self.size <= 3 or not self.color_embedding
+
+    @property
     def inverse_action_map(self) -> jnp.ndarray | None:
         """Swap each pair of opposite turns about the same axis and slice."""
         pairs = jnp.arange(self.action_size).reshape(-1, _NUM_DIRECTIONS)
@@ -888,6 +899,11 @@ class RubiksCube(Puzzle):
 class RubiksCubeRandom(RubiksCube):
     """
     This class is a extension of RubiksCube, it will generate the state with random moves.
+
+    ``is_left_invariant_group`` always matches a ``RubiksCube`` of the same size and color
+    mode. Only the goal is sampled: moves act the same way, and each solve config still has
+    one goal state, which can serve as the identity. Distances relative to one goal therefore
+    hold for the trajectories of every other goal.
     """
 
     @property

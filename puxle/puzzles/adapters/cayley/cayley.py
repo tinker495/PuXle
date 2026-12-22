@@ -6,6 +6,7 @@ and the convenience factory; nothing at module top level touches torch.
 
 import warnings
 from collections.abc import Callable
+from math import gcd
 from typing import TYPE_CHECKING, Annotated, Any, Optional, Union
 
 import chex
@@ -425,6 +426,24 @@ class CayleyPuzzle(Puzzle):
             )
             states = self.State(vector=vectors.astype(state.vector.dtype))
         return states, jnp.ones(self.action_size)
+
+    @property
+    def is_left_invariant_group(self) -> bool:
+        """
+        Whether the central state has a trivial stabilizer under invertible generators.
+
+        Repeated tokens or a singular central matrix give a Schreier quotient graph, where
+        one state stands for several group elements.
+        """
+        if self._generators_type == _GENERATORS_TYPE_PERMUTATION:
+            if np.unique(self._central_state_np).size != self._state_length:
+                return False
+            identity = np.arange(self._state_length)
+            return bool(np.all(np.sort(self._perms_np, axis=1) == identity))
+        if self._m != self._n:
+            return False
+        matrices = (self._central_state_np.reshape(self._m, self._n), *self._mats_np)
+        return all(gcd(_det_int(mat.tolist()), self._modulo) == 1 for mat in matrices)
 
     @property
     def inverse_action_map(self) -> Optional[jnp.ndarray]:
