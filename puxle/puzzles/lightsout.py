@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from operator import eq
 from typing import Annotated
 
 import chex
@@ -9,6 +10,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -129,9 +131,9 @@ class LightsOut(Puzzle):
         return action_to_char(action)
 
     @property
-    def group_identity_config(self) -> Puzzle.SolveConfig:
-        """Presses XOR fixed masks, so boards form an abelian group with the dark board as e."""
-        return LightsOut.get_solve_config(self)
+    def identity_predicate(self) -> IdentityPredicate:
+        """Presses XOR fixed masks, so an unchanged board means the presses cancel on any board."""
+        return eq
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:

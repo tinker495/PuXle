@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from operator import eq
 from typing import Annotated
 
 import chex
@@ -9,6 +10,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.utils.util import IMG_SIZE
 
 TYPE = jnp.uint8
@@ -165,11 +167,11 @@ class TopSpin(Puzzle):
                 raise ValueError(f"Invalid action: {action}")
 
     @property
-    def group_identity_config(self) -> Puzzle.SolveConfig | None:
-        """Rotations and turnstile flips act on a permutation of tokens, faithful while ``TYPE`` keeps them distinct."""
+    def identity_predicate(self) -> IdentityPredicate | None:
+        """An unchanged ring means no token moved while ``TYPE`` keeps every token distinct."""
         if self.n_discs > jnp.iinfo(TYPE).max + 1:
             return None
-        return self.get_solve_config()
+        return eq
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:

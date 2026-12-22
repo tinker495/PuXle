@@ -7,6 +7,7 @@ and the convenience factory; nothing at module top level touches torch.
 import warnings
 from collections.abc import Callable
 from math import gcd
+from operator import eq
 from typing import TYPE_CHECKING, Annotated, Any, Optional, Union
 
 import chex
@@ -16,6 +17,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.puzzles.adapters.cayley.formatting import (
     build_action_names,
     build_cayley_string_parser,
@@ -428,9 +430,9 @@ class CayleyPuzzle(Puzzle):
         return states, jnp.ones(self.action_size)
 
     @property
-    def group_identity_config(self) -> Optional[Puzzle.SolveConfig]:
+    def identity_predicate(self) -> Optional[IdentityPredicate]:
         """
-        Return the central-state config when its stabilizer is trivial and generators invert.
+        Equal vectors mean equal elements when the central state has a trivial stabilizer.
 
         Repeated tokens or a singular central matrix give a Schreier quotient graph, where
         one state stands for several group elements.
@@ -451,7 +453,7 @@ class CayleyPuzzle(Puzzle):
                     for mat in (central.reshape(self._m, self._n), *self._mats_np)
                 )
             )
-        return CayleyPuzzle.get_solve_config(self) if is_group else None
+        return eq if is_group else None
 
     @property
     def inverse_action_map(self) -> Optional[jnp.ndarray]:

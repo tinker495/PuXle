@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from math import isfinite
 from types import MappingProxyType
 from typing import Annotated, Any, Optional
@@ -12,6 +13,11 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 from xtructure.core.layout import get_type_layout
 
+from puxle.core.subword_costs import (
+    IdentityPredicate,
+    SubwordCosts,
+    build_subword_costs,
+)
 from puxle.render import attach_state_renderer
 from puxle.render.state_renderer import (
     make_state_img_renderer,
@@ -141,34 +147,55 @@ class Puzzle(ABC):
         return self.inverse_action_map is not None
 
     @property
-    def group_identity_config(self) -> Optional[Xtructurable]:
+    def identity_predicate(self) -> Optional[IdentityPredicate]:
         """
-        Returns the ``SolveConfig`` whose goal is the group identity ``e``, or None if the
-        states do not form a left-invariant group.
+        Returns ``(before, after) -> bool``, which judges whether the actions that led from
+        ``before`` to ``after`` amount to doing nothing, or None if states cannot tell.
 
-        Provide it only when all of the following hold:
+        This rule is all a puzzle provides to be a left-invariant group. Return it only when
+        all of the following hold:
 
         1. Every action is valid in every state, with a finite cost ``c(a)`` that does not
            depend on the state or the solve config.
-        2. States represent group elements faithfully: ``e·w == e·w'`` implies
-           ``s·w == s·w'`` for every state ``s`` and action sequences ``w`` and ``w'``.
-           Hence ``d*(s, s·w) == d*(e, e·w)``.
+        2. The verdict does not depend on the start: actions judged to be the identity from
+           one state do nothing from every other state. Hence equal effects have equal
+           costs, ``d*(s, s·w) == d*(t, t·w)``.
 
-        Consumers walk from this goal to learn exact distances for short action sequences,
-        then reuse them at any point of any trajectory. A puzzle whose states merge distinct
-        group elements, such as a cube with interchangeable same-color centers, breaks the
-        second condition and must return None; otherwise those consumers produce distances
-        below the true optimum.
+        A puzzle whose states merge distinct group elements, such as a cube with
+        interchangeable same-color centers, breaks the second condition and must return
+        None; otherwise :meth:`build_subword_costs` falls below the true optimum.
         """
         return None
 
     @property
     def is_left_invariant_group(self) -> bool:
         """
-        Indicates whether the distance covered by an action sequence is independent of its
-        start state. This is true if a group_identity_config is provided.
+        Indicates whether the cost of an action sequence is independent of its start state.
+        This is true if an identity_predicate is provided.
         """
-        return self.group_identity_config is not None
+        return self.identity_predicate is not None
+
+    def build_subword_costs(self, radius: int, *, max_states: int) -> SubwordCosts:
+        """Return a function that prices short action sequences, valid from any state.
+
+        Equivalent sequences are searched within ``radius`` moves. Raises ``ValueError`` if
+        the puzzle has no :attr:`identity_predicate`, if its moves have different costs, or
+        if the search meets more than ``max_states`` states.
+        """
+        is_identity = self.identity_predicate
+        if is_identity is None:
+            raise ValueError(f"{type(self).__name__} is not a left-invariant group")
+        # Left invariance makes every state an equally valid reference, so even a randomly
+        # sampled goal serves.
+        solve_config = self.get_solve_config(jax.random.PRNGKey(0))
+        return build_subword_costs(
+            self.solve_config_to_state_transform(solve_config),
+            partial(self.batched_get_actions, solve_config),
+            partial(self.batched_get_neighbours, solve_config),
+            is_identity,
+            radius,
+            max_states=max_states,
+        )
 
     State = InstanceContext = GoalSpec = SolveConfig = Xtructurable
 
@@ -597,7 +624,7 @@ class Puzzle(ABC):
         self,
         solve_configs: SolveConfig,
         states: State,
-        filleds: bool = True,
+        filleds: bool | jax.Array = True,
         multi_solve_config: bool = False,
     ) -> tuple[State, chex.Array]:
         """Vectorised version of :meth:`get_neighbours`.
