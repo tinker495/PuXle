@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import warnings
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from math import prod
@@ -114,6 +114,28 @@ def get_norm_fn(norm_name_or_fn=None):
     )
 
 
+def dense_layer(aqt_cfg, quant_mode):
+    return partial(
+        nn.Dense,
+        dtype=DTYPE,
+        param_dtype=PARAM_DTYPE,
+        dot_general_cls=build_aqt_dot_general(aqt_cfg, quant_mode),
+    )
+
+
+def conv_layer(aqt_cfg, quant_mode, **kwargs):
+    return partial(
+        nn.Conv,
+        dtype=DTYPE,
+        param_dtype=PARAM_DTYPE,
+        conv_general_dilated_cls=build_aqt_conv_general_dilated(aqt_cfg, quant_mode),
+        **kwargs,
+    )
+
+
+deconv_layer = partial(nn.ConvTranspose, dtype=DTYPE, param_dtype=PARAM_DTYPE)
+
+
 class ConvResBlock(nn.Module):
     filters: int
     kernel_size: tuple[int, int]
@@ -160,24 +182,14 @@ class Encoder(nn.Module):
 
     @nn.compact
     def __call__(self, data, training=False):
-        aqt_dg = build_aqt_dot_general(self.aqt_cfg, self.quant_mode)
+        dense = dense_layer(self.aqt_cfg, self.quant_mode)
         shape = data.shape
         data = ((data / 255.0) * 2.0 - 1.0).astype(DTYPE)
         flatten = jnp.reshape(data, shape=(shape[0], -1))
         latent_size = prod(self.latent_shape)
-        x = nn.Dense(
-            1000,
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            dot_general_cls=aqt_dg,
-        )(flatten)
+        x = dense(1000)(flatten)
         x = nn.relu(apply_norm(self.norm_fn, x, training))
-        x = nn.Dense(
-            latent_size,
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            dot_general_cls=aqt_dg,
-        )(x)
+        x = dense(latent_size)(x)
         return jnp.reshape(x, shape=(-1, *self.latent_shape))
 
 
@@ -189,21 +201,11 @@ class Decoder(nn.Module):
 
     @nn.compact
     def __call__(self, latent, training=False):
-        aqt_dg = build_aqt_dot_general(self.aqt_cfg, self.quant_mode)
+        dense = dense_layer(self.aqt_cfg, self.quant_mode)
         x = ((latent - 0.5) * 2.0).astype(DTYPE)
-        x = nn.Dense(
-            1000,
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            dot_general_cls=aqt_dg,
-        )(x)
+        x = dense(1000)(x)
         x = nn.relu(apply_norm(self.norm_fn, x, training))
-        x = nn.Dense(
-            prod(self.data_shape),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            dot_general_cls=aqt_dg,
-        )(x)
+        x = dense(prod(self.data_shape))(x)
         return jnp.reshape(x, (-1, *self.data_shape)).astype(DTYPE)
 
 
@@ -213,20 +215,15 @@ class AutoEncoder(nn.Module):
     norm_fn: Callable[[], nn.Module] | None = DEFAULT_NORM_FN
     aqt_cfg: object = None
     quant_mode: object = None
+    encoder_cls: type[nn.Module] = Encoder
+    decoder_cls: type[nn.Module] = Decoder
 
     def setup(self):
-        self.encoder = Encoder(
-            self.latent_shape,
-            norm_fn=self.norm_fn,
-            aqt_cfg=self.aqt_cfg,
-            quant_mode=self.quant_mode,
+        shared = dict(
+            norm_fn=self.norm_fn, aqt_cfg=self.aqt_cfg, quant_mode=self.quant_mode
         )
-        self.decoder = Decoder(
-            self.data_shape,
-            norm_fn=self.norm_fn,
-            aqt_cfg=self.aqt_cfg,
-            quant_mode=self.quant_mode,
-        )
+        self.encoder = self.encoder_cls(self.latent_shape, **shared)
+        self.decoder = self.decoder_cls(self.data_shape, **shared)
 
     def __call__(self, x0, training=False):
         latent = self.encoder(x0, training)
@@ -242,22 +239,12 @@ class WorldModel(nn.Module):
 
     @nn.compact
     def __call__(self, latent, training=False):
-        aqt_dg = build_aqt_dot_general(self.aqt_cfg, self.quant_mode)
+        dense = dense_layer(self.aqt_cfg, self.quant_mode)
         x = ((latent - 0.5) * 2.0).astype(DTYPE)
         for _ in range(3):
-            x = nn.Dense(
-                500,
-                dtype=DTYPE,
-                param_dtype=PARAM_DTYPE,
-                dot_general_cls=aqt_dg,
-            )(x)
+            x = dense(500)(x)
             x = nn.relu(apply_norm(self.norm_fn, x, training))
-        x = nn.Dense(
-            prod(self.latent_shape) * self.action_size,
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            dot_general_cls=aqt_dg,
-        )(x)
+        x = dense(prod(self.latent_shape) * self.action_size)(x)
         return jnp.reshape(x, (x.shape[0], self.action_size) + self.latent_shape)
 
 
@@ -269,34 +256,13 @@ class SokobanEncoder(nn.Module):
 
     @nn.compact
     def __call__(self, data, training=False):
-        aqt_conv = build_aqt_conv_general_dilated(self.aqt_cfg, self.quant_mode)
+        conv = conv_layer(self.aqt_cfg, self.quant_mode)
         x = ((data / 255.0) * 2.0 - 1.0).astype(DTYPE)
-        x = nn.Conv(
-            16,
-            (2, 2),
-            strides=(2, 2),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
+        x = conv(16, (2, 2), strides=(2, 2))(x)
         x = nn.relu(apply_norm(self.norm_fn, x, training))
-        x = nn.Conv(
-            16,
-            (2, 2),
-            strides=(2, 2),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
+        x = conv(16, (2, 2), strides=(2, 2))(x)
         x = nn.relu(x)
-        return nn.Conv(
-            self.latent_shape[-1],
-            (1, 1),
-            strides=(1, 1),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
+        return conv(self.latent_shape[-1], (1, 1))(x)
 
 
 class SokobanDecoder(nn.Module):
@@ -307,50 +273,13 @@ class SokobanDecoder(nn.Module):
 
     @nn.compact
     def __call__(self, latent, training=False):
-        aqt_conv = build_aqt_conv_general_dilated(self.aqt_cfg, self.quant_mode)
+        conv = conv_layer(self.aqt_cfg, self.quant_mode)
         x = ((latent - 0.5) * 2.0).astype(DTYPE)
-        x = nn.ConvTranspose(
-            16, (2, 2), strides=(2, 2), dtype=DTYPE, param_dtype=PARAM_DTYPE
-        )(x)
+        x = deconv_layer(16, (2, 2), strides=(2, 2))(x)
         x = nn.relu(apply_norm(self.norm_fn, x, training))
-        x = nn.ConvTranspose(
-            16, (2, 2), strides=(2, 2), dtype=DTYPE, param_dtype=PARAM_DTYPE
-        )(x)
+        x = deconv_layer(16, (2, 2), strides=(2, 2))(x)
         x = nn.relu(x)
-        return nn.Conv(
-            3,
-            (1, 1),
-            strides=(1, 1),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
-
-
-class SokobanAutoEncoder(nn.Module):
-    data_shape: tuple[int, ...]
-    latent_shape: tuple[int, ...]
-    norm_fn: Callable[[], nn.Module] | None = DEFAULT_NORM_FN
-    aqt_cfg: object = None
-    quant_mode: object = None
-
-    def setup(self):
-        self.encoder = SokobanEncoder(
-            self.latent_shape,
-            norm_fn=self.norm_fn,
-            aqt_cfg=self.aqt_cfg,
-            quant_mode=self.quant_mode,
-        )
-        self.decoder = SokobanDecoder(
-            self.data_shape,
-            norm_fn=self.norm_fn,
-            aqt_cfg=self.aqt_cfg,
-            quant_mode=self.quant_mode,
-        )
-
-    def __call__(self, x0, training=False):
-        latent = self.encoder(x0, training)
-        return latent, self.decoder(latent, training)
+        return conv(3, (1, 1))(x)
 
 
 class SokobanWorldModelNet(nn.Module):
@@ -362,27 +291,15 @@ class SokobanWorldModelNet(nn.Module):
 
     @nn.compact
     def __call__(self, latent, training=False):
-        aqt_conv = build_aqt_conv_general_dilated(self.aqt_cfg, self.quant_mode)
+        conv = conv_layer(self.aqt_cfg, self.quant_mode)
         x = ((latent - 0.5) * 2.0).astype(DTYPE)
         for _ in range(2):
-            x = nn.Conv(
-                32,
-                (3, 3),
-                strides=(1, 1),
-                kernel_init=nn.initializers.orthogonal(),
-                dtype=DTYPE,
-                param_dtype=PARAM_DTYPE,
-                conv_general_dilated_cls=aqt_conv,
-            )(x)
+            x = conv(32, (3, 3), kernel_init=nn.initializers.orthogonal())(x)
             x = nn.relu(apply_norm(self.norm_fn, x, training))
-        x = nn.Conv(
+        x = conv(
             self.latent_shape[-1] * self.action_size,
             (3, 3),
-            strides=(1, 1),
             kernel_init=nn.initializers.orthogonal(),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
         )(x)
         x = jnp.reshape(x, (x.shape[0], *self.latent_shape, self.action_size))
         return jnp.transpose(x, (0, 4, 1, 2, 3))
@@ -396,17 +313,11 @@ class SokobanEncoderOptimized(nn.Module):
 
     @nn.compact
     def __call__(self, data, training=False):
-        aqt_conv = build_aqt_conv_general_dilated(self.aqt_cfg, self.quant_mode)
+        conv = conv_layer(self.aqt_cfg, self.quant_mode)
         x = ((data / 255.0) * 2.0 - 1.0).astype(DTYPE)
-        x = nn.Conv(
-            16,
-            (4, 4),
-            strides=(4, 4),
-            kernel_init=nn.initializers.orthogonal(),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
+        x = conv(16, (4, 4), strides=(4, 4), kernel_init=nn.initializers.orthogonal())(
+            x
+        )
         x = nn.relu(apply_norm(self.norm_fn, x, training))
         x = ConvResBlock(
             16,
@@ -416,14 +327,8 @@ class SokobanEncoderOptimized(nn.Module):
             aqt_cfg=self.aqt_cfg,
             quant_mode=self.quant_mode,
         )(x, training)
-        return nn.Conv(
-            self.latent_shape[-1],
-            (1, 1),
-            strides=(1, 1),
-            kernel_init=nn.initializers.orthogonal(),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
+        return conv(
+            self.latent_shape[-1], (1, 1), kernel_init=nn.initializers.orthogonal()
         )(x)
 
 
@@ -435,16 +340,9 @@ class SokobanDecoderOptimized(nn.Module):
 
     @nn.compact
     def __call__(self, latent, training=False):
-        aqt_conv = build_aqt_conv_general_dilated(self.aqt_cfg, self.quant_mode)
+        conv = conv_layer(self.aqt_cfg, self.quant_mode)
         x = ((latent - 0.5) * 2.0).astype(DTYPE)
-        x = nn.Conv(
-            16,
-            (1, 1),
-            strides=(1, 1),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
+        x = conv(16, (1, 1))(x)
         x = nn.relu(apply_norm(self.norm_fn, x, training))
         x = ConvResBlock(
             16,
@@ -454,50 +352,21 @@ class SokobanDecoderOptimized(nn.Module):
             aqt_cfg=self.aqt_cfg,
             quant_mode=self.quant_mode,
         )(x, training)
-        x = nn.ConvTranspose(
-            16,
-            (4, 4),
-            strides=(4, 4),
-            kernel_init=nn.initializers.orthogonal(),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
+        x = deconv_layer(
+            16, (4, 4), strides=(4, 4), kernel_init=nn.initializers.orthogonal()
         )(x)
         x = nn.relu(x)
-        return nn.Conv(
-            3,
-            (1, 1),
-            strides=(1, 1),
-            kernel_init=nn.initializers.orthogonal(),
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            conv_general_dilated_cls=aqt_conv,
-        )(x)
+        return conv(3, (1, 1), kernel_init=nn.initializers.orthogonal())(x)
 
 
-class SokobanAutoEncoderOptimized(nn.Module):
-    data_shape: tuple[int, int, int]
-    latent_shape: tuple[int, int, int]
-    norm_fn: Callable[[], nn.Module] | None = DEFAULT_NORM_FN
-    aqt_cfg: object = None
-    quant_mode: object = None
+class SokobanAutoEncoder(AutoEncoder):
+    encoder_cls: type[nn.Module] = SokobanEncoder
+    decoder_cls: type[nn.Module] = SokobanDecoder
 
-    def setup(self):
-        self.encoder = SokobanEncoderOptimized(
-            self.latent_shape,
-            norm_fn=self.norm_fn,
-            aqt_cfg=self.aqt_cfg,
-            quant_mode=self.quant_mode,
-        )
-        self.decoder = SokobanDecoderOptimized(
-            self.data_shape,
-            norm_fn=self.norm_fn,
-            aqt_cfg=self.aqt_cfg,
-            quant_mode=self.quant_mode,
-        )
 
-    def __call__(self, x0, training=False):
-        latent = self.encoder(x0, training)
-        return latent, self.decoder(latent, training)
+class SokobanAutoEncoderOptimized(AutoEncoder):
+    encoder_cls: type[nn.Module] = SokobanEncoderOptimized
+    decoder_cls: type[nn.Module] = SokobanDecoderOptimized
 
 
 @dataclass(frozen=True)
@@ -514,82 +383,33 @@ class WorldModelArchitectureSpec:
     inverse_error_message: str | None = None
 
 
+_RUBIKSCUBE = WorldModelArchitectureSpec(
+    data_name="rubikscube",
+    data_shape=(32, 64, 3),
+    latent_shape=(400,),
+    action_size=12,
+    ae_cls=AutoEncoder,
+    wm_cls=WorldModel,
+    inverse_action_map=(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10),
+    action_strings=tuple("L' L D' D F F' R R' U U' B' B".split()),
+)
+_SOKOBAN = WorldModelArchitectureSpec(
+    data_name="sokoban",
+    data_shape=(40, 40, 3),
+    latent_shape=(10, 10, 16),
+    action_size=4,
+    ae_cls=SokobanAutoEncoder,
+    wm_cls=SokobanWorldModelNet,
+    str_parse_img_size=20,
+    action_strings=("←", "→", "↑", "↓"),
+    inverse_error_message="Sokoban is not reversible, so inverse neighbours are not implemented.",
+)
 WORLD_MODEL_ARCHITECTURES: Mapping[str, WorldModelArchitectureSpec] = {
-    "rubikscube": WorldModelArchitectureSpec(
-        data_name="rubikscube",
-        data_shape=(32, 64, 3),
-        latent_shape=(400,),
-        action_size=12,
-        ae_cls=AutoEncoder,
-        wm_cls=WorldModel,
-        str_parse_img_size=16,
-        inverse_action_map=(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10),
-        action_strings=(
-            "L'",
-            "L",
-            "D'",
-            "D",
-            "F",
-            "F'",
-            "R",
-            "R'",
-            "U",
-            "U'",
-            "B'",
-            "B",
-        ),
-    ),
-    "rubikscube_optimized": WorldModelArchitectureSpec(
-        data_name="rubikscube",
-        data_shape=(32, 64, 3),
-        latent_shape=(240,),
-        action_size=12,
-        ae_cls=AutoEncoder,
-        wm_cls=WorldModel,
-        str_parse_img_size=16,
-        inverse_action_map=(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10),
-        action_strings=(
-            "L'",
-            "L",
-            "D'",
-            "D",
-            "F",
-            "F'",
-            "R",
-            "R'",
-            "U",
-            "U'",
-            "B'",
-            "B",
-        ),
-    ),
-    "sokoban": WorldModelArchitectureSpec(
-        data_name="sokoban",
-        data_shape=(40, 40, 3),
-        latent_shape=(10, 10, 16),
-        action_size=4,
-        ae_cls=SokobanAutoEncoder,
-        wm_cls=SokobanWorldModelNet,
-        str_parse_img_size=20,
-        inverse_action_map=None,
-        action_strings=("←", "→", "↑", "↓"),
-        inverse_error_message=(
-            "Sokoban is not reversible, so inverse neighbours are not implemented."
-        ),
-    ),
-    "sokoban_optimized": WorldModelArchitectureSpec(
-        data_name="sokoban",
-        data_shape=(40, 40, 3),
-        latent_shape=(10, 10, 2),
-        action_size=4,
-        ae_cls=SokobanAutoEncoderOptimized,
-        wm_cls=SokobanWorldModelNet,
-        str_parse_img_size=20,
-        inverse_action_map=None,
-        action_strings=("←", "→", "↑", "↓"),
-        inverse_error_message=(
-            "Sokoban is not reversible, so inverse neighbours are not implemented."
-        ),
+    "rubikscube": _RUBIKSCUBE,
+    "rubikscube_optimized": replace(_RUBIKSCUBE, latent_shape=(240,)),
+    "sokoban": _SOKOBAN,
+    "sokoban_optimized": replace(
+        _SOKOBAN, latent_shape=(10, 10, 2), ae_cls=SokobanAutoEncoderOptimized
     ),
 }
 
