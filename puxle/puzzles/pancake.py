@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from operator import eq
 from typing import Annotated
 
 import chex
@@ -9,6 +10,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -250,6 +252,13 @@ class PancakeSorting(Puzzle):
     def action_to_string(self, action: int) -> str:
         """Return a string representation of the action"""
         return f"Flip at position {action + 1}"
+
+    @property
+    def identity_predicate(self) -> IdentityPredicate | None:
+        """An unchanged stack means no pancake moved while ``TYPE`` keeps every pancake distinct."""
+        if self.size > jnp.iinfo(TYPE).max + 1:
+            return None
+        return eq
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:

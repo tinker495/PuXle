@@ -6,6 +6,8 @@ and the convenience factory; nothing at module top level touches torch.
 
 import warnings
 from collections.abc import Callable
+from math import gcd
+from operator import eq
 from typing import TYPE_CHECKING, Annotated, Any, Optional, Union
 
 import chex
@@ -15,6 +17,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.puzzles.adapters.cayley.formatting import (
     build_action_names,
     build_cayley_string_parser,
@@ -425,6 +428,32 @@ class CayleyPuzzle(Puzzle):
             )
             states = self.State(vector=vectors.astype(state.vector.dtype))
         return states, jnp.ones(self.action_size)
+
+    @property
+    def identity_predicate(self) -> Optional[IdentityPredicate]:
+        """
+        Equal vectors mean equal elements when the central state has a trivial stabilizer.
+
+        Repeated tokens or a singular central matrix give a Schreier quotient graph, where
+        one state stands for several group elements.
+        """
+        central = self._central_state_np
+        if self._generators_type == _GENERATORS_TYPE_PERMUTATION:
+            positions = np.arange(self._state_length)
+            is_group = np.unique(central).size == self._state_length and np.all(
+                np.sort(self._perms_np, axis=1) == positions
+            )
+        else:
+            # Moves reduce entries modulo ``modulo``, so an unreduced goal is unreachable.
+            is_group = (
+                self._m == self._n
+                and np.all((central >= 0) & (central < self._modulo))
+                and all(
+                    gcd(_det_int(mat.tolist()), self._modulo) == 1
+                    for mat in (central.reshape(self._m, self._n), *self._mats_np)
+                )
+            )
+        return eq if is_group else None
 
     @property
     def inverse_action_map(self) -> Optional[jnp.ndarray]:

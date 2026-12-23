@@ -17,6 +17,22 @@ Puzzle
    :special-members: __init__
    :no-index:
 
+Action sequence costs
+---------------------
+
+A puzzle whose moves form a left-invariant group states one rule,
+``Puzzle.identity_predicate``: whether the actions between two states amount to doing
+nothing. ``Puzzle.build_subword_costs()`` is common to all of them. It searches short routes
+once and returns a :class:`~puxle.core.subword_costs.SubwordCosts` that prices every short
+run of actions in a batch of sequences: ``0`` for actions that cancel out, the optimal cost
+within the radius, and the played cost beyond it. Other puzzles keep the predicate ``None``
+and raise ``ValueError``.
+
+.. autoclass:: puxle.core.subword_costs.SubwordCosts
+   :members:
+   :special-members: __call__
+   :no-index:
+
 PuzzleMetadata
 --------------
 
