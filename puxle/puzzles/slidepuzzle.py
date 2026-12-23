@@ -10,9 +10,12 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.puzzles._grid import DIRECTIONS, GridMoves
 from puxle.utils.util import IMG_SIZE
 
 TYPE = jnp.uint8
+# The blank moves opposite to the tile named by the action.
+_BLANK_DIRECTIONS = tuple((-row, -col) for row, col in DIRECTIONS)
 
 
 class SlidePuzzle(Puzzle):
@@ -103,10 +106,10 @@ class SlidePuzzle(Puzzle):
             return self.State(board=moved[None]), jnp.where(valid, 1.0, jnp.inf)
         board = state.board_unpacked
         blank = jnp.argmax(board == 0)
-        position = jnp.array([blank // self.size, blank % self.size])
-        position += jnp.array([[0, 1], [0, -1], [1, 0], [-1, 0]])[action]
-        target = position[0] * self.size + position[1]
-        valid = (position >= 0).all() & (position < self.size).all()
+        moves = GridMoves(self.size, action)
+        position = moves.position(blank) + moves.offsets(_BLANK_DIRECTIONS)
+        target = moves.cell_index(position)
+        valid = moves.in_bounds(position)
         cost = jnp.where(valid, 1.0, jnp.inf)
         packed_bits = (self.size * self.size - 1).bit_length()
         if packed_bits == 8:
@@ -149,11 +152,10 @@ class SlidePuzzle(Puzzle):
     ) -> tuple["SlidePuzzle.State", jax.Array]:
         board = state.board_unpacked
         blank = jnp.argmax(board == 0)
-        positions = jnp.array([blank // self.size, blank % self.size]) + jnp.array(
-            [[0, 1], [0, -1], [1, 0], [-1, 0]]
-        )
-        targets = positions[:, 0] * self.size + positions[:, 1]
-        valid = (positions >= 0).all(axis=1) & (positions < self.size).all(axis=1)
+        moves = GridMoves(self.size)
+        positions = moves.position(blank) + moves.offsets(_BLANK_DIRECTIONS)
+        targets = moves.cell_index(positions)
+        valid = moves.in_bounds(positions)
         packed_bits = (self.size * self.size - 1).bit_length()
         if packed_bits == 8:
             indices = jnp.arange(self.size * self.size)[None, :]

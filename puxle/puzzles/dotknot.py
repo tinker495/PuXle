@@ -9,6 +9,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.puzzles._grid import GridMoves
 from puxle.utils.util import IMG_SIZE, coloring_str
 
 TYPE = jnp.uint8
@@ -120,12 +121,9 @@ class DotKnot(Puzzle):
             InstanceContext=self.InstanceContext(), GoalSpec=self.GoalSpec()
         )
 
-    def _apply(
-        self,
-        solve_config: "DotKnot.SolveConfig",
-        state: "DotKnot.State",
-        action: jax.Array,
-    ) -> tuple["DotKnot.State", jax.Array]:
+    def _endpoint_masks(
+        self, state: "DotKnot.State", action: jax.Array | None
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
         board = state.board_unpacked
         selected = jnp.min(
             jnp.where(
@@ -134,32 +132,48 @@ class DotKnot(Puzzle):
         )
         endpoint = board == selected
         start = jnp.argmax(endpoint)
-        position = jnp.array([start // self.size, start % self.size])
-        position += jnp.array([[0, -1], [0, 1], [-1, 0], [1, 0]])[action]
-        target = position[0] * self.size + position[1]
+        moves = GridMoves(self.size, action)
+        position = moves.position(start) + moves.offsets()
+        target = moves.cell_index(position)
         color = (selected - 1) % self.color_num
         merge = (
             (board[target] > 0)
             & (board[target] <= 2 * self.color_num)
             & ((board[target] - 1) % self.color_num == color)
         )
-        valid = endpoint.any() & (position >= 0).all() & (position < self.size).all()
+        valid = moves.in_bounds(position, active=endpoint.any())
         valid &= (board[target] == 0) | merge
         path = (color + 2 * self.color_num + 1).astype(jnp.uint8)
-        next_value = jnp.where(merge, path, selected).astype(jnp.uint8)
+
+        # Bulk moves broadcast each destination over the packed byte axis.
+        def column(x: jax.Array) -> jax.Array:
+            return x[:, None] if action is None else x
+
+        next_value = column(jnp.where(merge, path, selected).astype(jnp.uint8))
         bytes_ = jnp.arange(state.board.size)
+        if action is None:
+            bytes_ = bytes_[None, :]
         start_shift = (4 * (start % 2)).astype(jnp.uint8)
-        target_shift = (4 * (target % 2)).astype(jnp.uint8)
+        target_shift = (4 * (column(target) % 2)).astype(jnp.uint8)
         clear = jnp.where(
             bytes_ == start // 2, jnp.uint8(15) << start_shift, jnp.uint8(0)
         )
         clear |= jnp.where(
-            bytes_ == target // 2, jnp.uint8(15) << target_shift, jnp.uint8(0)
+            bytes_ == column(target) // 2, jnp.uint8(15) << target_shift, jnp.uint8(0)
         )
         values = jnp.where(bytes_ == start // 2, path << start_shift, jnp.uint8(0))
         values |= jnp.where(
-            bytes_ == target // 2, next_value << target_shift, jnp.uint8(0)
+            bytes_ == column(target) // 2, next_value << target_shift, jnp.uint8(0)
         )
+        return clear, values, valid
+
+    def _apply(
+        self,
+        solve_config: "DotKnot.SolveConfig",
+        state: "DotKnot.State",
+        action: jax.Array,
+    ) -> tuple["DotKnot.State", jax.Array]:
+        clear, values, valid = self._endpoint_masks(state, action)
         return self.State(board=(state.board & ~clear) | values), jnp.where(
             valid, 1.0, jnp.inf
         )
@@ -167,47 +181,7 @@ class DotKnot(Puzzle):
     def _get_neighbours(
         self, solve_config: "DotKnot.SolveConfig", state: "DotKnot.State"
     ) -> tuple["DotKnot.State", jax.Array]:
-        board = state.board_unpacked
-        selected = jnp.min(
-            jnp.where(
-                (board > 0) & (board <= self.color_num), board, self.color_num + 1
-            )
-        )
-        endpoint = board == selected
-        start = jnp.argmax(endpoint)
-        positions = jnp.array([start // self.size, start % self.size]) + jnp.array(
-            [[0, -1], [0, 1], [-1, 0], [1, 0]]
-        )
-        targets = positions[:, 0] * self.size + positions[:, 1]
-        color = (selected - 1) % self.color_num
-        merge = (
-            (board[targets] > 0)
-            & (board[targets] <= 2 * self.color_num)
-            & ((board[targets] - 1) % self.color_num == color)
-        )
-        valid = (
-            endpoint.any()
-            & (positions >= 0).all(axis=1)
-            & (positions < self.size).all(axis=1)
-        )
-        valid &= (board[targets] == 0) | merge
-        path = (color + 2 * self.color_num + 1).astype(jnp.uint8)
-        values = jnp.where(merge, path, selected).astype(jnp.uint8)[:, None]
-        bytes_ = jnp.arange(state.board.size)[None, :]
-        start_shift = (4 * (start % 2)).astype(jnp.uint8)
-        target_shifts = (4 * (targets[:, None] % 2)).astype(jnp.uint8)
-        clear = jnp.where(
-            bytes_ == start // 2, jnp.uint8(15) << start_shift, jnp.uint8(0)
-        )
-        clear = clear | jnp.where(
-            bytes_ == targets[:, None] // 2,
-            jnp.uint8(15) << target_shifts,
-            jnp.uint8(0),
-        )
-        packed = jnp.where(bytes_ == start // 2, path << start_shift, jnp.uint8(0))
-        packed = packed | jnp.where(
-            bytes_ == targets[:, None] // 2, values << target_shifts, jnp.uint8(0)
-        )
+        clear, packed, valid = self._endpoint_masks(state, None)
         return self.State(board=(state.board[None, :] & ~clear) | packed), jnp.where(
             valid, 1.0, jnp.inf
         )

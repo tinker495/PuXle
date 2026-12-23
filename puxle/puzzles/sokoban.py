@@ -12,6 +12,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.puzzles._grid import GridMoves
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -267,44 +268,38 @@ class Sokoban(Puzzle):
             )
         return (board & ~clear) | values
 
+    def _push_targets(
+        self, state: "Sokoban.State", action: jax.Array | None
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        board = state.board_unpacked
+        player = jnp.argmax(board == Sokoban.Object.PLAYER.value)
+        moves = GridMoves(self.size, action)
+        direction = moves.offsets()
+        position = moves.position(player) + direction
+        target = moves.cell_index(position)
+        push_position = position + direction
+        pushed = moves.cell_index(push_position)
+        box = board[target] == Sokoban.Object.BOX.value
+        push_valid = moves.in_bounds(push_position)
+        push_valid &= board[pushed] == Sokoban.Object.EMPTY.value
+        valid = moves.in_bounds(position)
+        valid &= (board[target] == Sokoban.Object.EMPTY.value) | (box & push_valid)
+        return player, target, pushed, box, valid
+
     def _apply(
         self,
         solve_config: Puzzle.SolveConfig,
         state: "Sokoban.State",
         action: jax.Array,
     ) -> tuple["Sokoban.State", jax.Array]:
-        board = state.board_unpacked
-        player = jnp.argmax(board == Sokoban.Object.PLAYER.value)
-        direction = jnp.array([[0, -1], [0, 1], [-1, 0], [1, 0]])[action]
-        position = jnp.array([player // self.size, player % self.size]) + direction
-        target = position[0] * self.size + position[1]
-        push_position = position + direction
-        pushed = push_position[0] * self.size + push_position[1]
-        box = board[target] == Sokoban.Object.BOX.value
-        push_valid = (push_position >= 0).all() & (push_position < self.size).all()
-        push_valid &= board[pushed] == Sokoban.Object.EMPTY.value
-        valid = (position >= 0).all() & (position < self.size).all()
-        valid &= (board[target] == Sokoban.Object.EMPTY.value) | (box & push_valid)
+        player, target, pushed, box, valid = self._push_targets(state, action)
         moved = self._moved_board(state.board, player, target, pushed, box)
         return self.State(board=moved), jnp.where(valid, 1.0, jnp.inf)
 
     def _get_neighbours(
         self, solve_config: Puzzle.SolveConfig, state: "Sokoban.State"
     ) -> tuple["Sokoban.State", jax.Array]:
-        board = state.board_unpacked
-        player = jnp.argmax(board == Sokoban.Object.PLAYER.value)
-        directions = jnp.array([[0, -1], [0, 1], [-1, 0], [1, 0]])
-        positions = jnp.array([player // self.size, player % self.size]) + directions
-        targets = positions[:, 0] * self.size + positions[:, 1]
-        push_positions = positions + directions
-        pushed = push_positions[:, 0] * self.size + push_positions[:, 1]
-        boxes = board[targets] == Sokoban.Object.BOX.value
-        push_valid = (push_positions >= 0).all(axis=1) & (
-            push_positions < self.size
-        ).all(axis=1)
-        push_valid &= board[pushed] == Sokoban.Object.EMPTY.value
-        valid = (positions >= 0).all(axis=1) & (positions < self.size).all(axis=1)
-        valid &= (board[targets] == Sokoban.Object.EMPTY.value) | (boxes & push_valid)
+        player, targets, pushed, boxes, valid = self._push_targets(state, None)
         boards = self._moved_board(
             state.board, player, targets[:, None], pushed[:, None], boxes[:, None]
         )
@@ -524,15 +519,16 @@ class Sokoban(Puzzle):
         """
         board = state.board_unpacked
         player = jnp.argmax(board == Sokoban.Object.PLAYER.value)
-        position = jnp.array([player // self.size, player % self.size])
-        directions = jnp.array([[0, -1], [0, 1], [-1, 0], [1, 0]])
+        moves = GridMoves(self.size)
+        position = moves.position(player)
+        directions = moves.offsets()
         previous = position - directions
         fronts = position + directions
-        previous_cells = previous[:, 0] * self.size + previous[:, 1]
-        front_cells = fronts[:, 0] * self.size + fronts[:, 1]
-        valid = (previous >= 0).all(axis=1) & (previous < self.size).all(axis=1)
+        previous_cells = moves.cell_index(previous)
+        front_cells = moves.cell_index(fronts)
+        valid = moves.in_bounds(previous)
         valid &= board[previous_cells] == Sokoban.Object.EMPTY.value
-        pull = (fronts >= 0).all(axis=1) & (fronts < self.size).all(axis=1)
+        pull = moves.in_bounds(fronts)
         pull &= board[front_cells] == Sokoban.Object.BOX.value
         boards = self._moved_board(
             state.board,
