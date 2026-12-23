@@ -3,7 +3,7 @@ import json
 import math
 from collections.abc import Callable
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import jax
 import jax.numpy as jnp
@@ -23,7 +23,15 @@ from .formatting import (
     build_state_string_parser,
 )
 from .grounding import ground_actions, ground_predicates
-from .masks import build_goal_mask, build_initial_state, build_masks
+from .masks import (
+    build_goal_mask,
+    build_initial_state,
+    build_masks,
+    num_packed_bytes,
+    num_packed_words,
+    packed_bytes_to_uint32,
+    uint32_to_packed_bytes,
+)
 from .state_defs import (
     build_goal_spec_class,
     build_instance_context_class,
@@ -184,6 +192,8 @@ class PDDL(Puzzle):
             self.domain.predicates, objects_by_type, type_hierarchy
         )
         self.num_atoms = len(self.grounded_atoms)
+        self.num_packed_bytes = num_packed_bytes(self.num_atoms)
+        self.num_packed_words = num_packed_words(self.num_atoms)
 
         self.grounded_actions, _ = ground_actions(
             self.domain.actions, objects_by_type, type_hierarchy
@@ -226,59 +236,45 @@ class PDDL(Puzzle):
                 add_mask=self.add_mask,
                 del_mask=self.del_mask,
             ),
-            GoalSpec=self.GoalSpec(GoalMask=self.goal_mask),
+            GoalSpec=self.GoalSpec.from_unpacked(GoalMask=self.goal_mask),
         )
 
     def get_actions(
         self,
-        solve_config: Puzzle.SolveConfig,
-        state: "PDDL.State",
+        solve_config: Any,
+        state: Any,
         action: int | jax.Array,
         filled: bool | jax.Array = True,
-    ) -> tuple["PDDL.State", jax.Array]:
-        """
-        Get the next state and cost for a given action using JAX.
-        """
-        # Unpack state to boolean array
-        s = state.unpacked_atoms
-
-        # Get masks for this action
+    ) -> tuple[Any, jax.Array]:
+        """Single-action STRIPS transition: uint32 preconditions, byte-aligned effects."""
+        s_words = packed_bytes_to_uint32(state.atoms, self.num_packed_words)
         context = solve_config.InstanceContext
         pre = context.pre_mask[action]
         pre_neg = context.pre_neg_mask[action]
-        add = context.add_mask[action]
-        dele = context.del_mask[action]
-
-        # Check applicability
-        # Positive preconditions: (~pre | s)
-        # Negative preconditions: (~pre_neg | ~s)
-        applicable = jnp.all(jnp.logical_or(~pre, s)) & jnp.all(
-            jnp.logical_or(~pre_neg, ~s)
+        # Bitcast only the small per-action effect masks instead of the (A, B, W)
+        # output tensor so XLA fuses the state update directly into the output buffer.
+        add_bytes = uint32_to_packed_bytes(
+            context.add_mask[action], self.num_packed_bytes
+        )
+        del_bytes = uint32_to_packed_bytes(
+            context.del_mask[action], self.num_packed_bytes
         )
 
-        # Compute next state: (s & ~del) | add
-        s_next = jnp.logical_or(jnp.logical_and(s, ~dele), add)
+        applicable = (
+            jnp.asarray(filled, dtype=jnp.bool_)
+            & jnp.all((s_words & pre) == pre)
+            & jnp.all((s_words & pre_neg) == 0)
+        )
+        next_atoms = jnp.where(
+            applicable, (state.atoms & ~del_bytes) | add_bytes, state.atoms
+        )
+        cost = jnp.where(applicable, jnp.float32(1.0), jnp.float32(jnp.inf))
+        return state.replace(atoms=next_atoms), cost
 
-        # If action is inapplicable, keep original state
-        s_next = jnp.where(applicable, s_next, s)
-
-        next_state = state.set_unpacked(atoms=s_next)
-
-        # Cost: 1.0 for applicable, inf otherwise
-        cost = jnp.where(applicable, 1.0, jnp.inf)
-        cost = jnp.where(filled, cost, jnp.inf)
-
-        return next_state, cost
-
-    def is_solved(
-        self, solve_config: Puzzle.SolveConfig, state: "PDDL.State"
-    ) -> jax.Array:
-        """Check if state satisfies goal conditions."""
-        s = state.unpacked_atoms
+    def is_solved(self, solve_config: Any, state: Any) -> jax.Array:
+        """Check if state satisfies conjunctive goal bits directly on packed bytes."""
         goal_mask = solve_config.GoalSpec.GoalMask
-
-        # Check if all goal atoms are true: all(~goal_mask | s)
-        return jnp.all(jnp.logical_or(~goal_mask, s))
+        return jnp.all((state.atoms & goal_mask) == goal_mask)
 
     def get_string_parser(self) -> Callable:
         """Return string parser for states. If a solve_config is provided, annotate goal atoms."""
@@ -297,7 +293,9 @@ class PDDL(Puzzle):
         ) -> np.ndarray:
             atoms = np.asarray(jax.device_get(state).unpacked_atoms, dtype=bool)
             goal_mask = (
-                np.asarray(jax.device_get(solve_config).GoalSpec.GoalMask, dtype=bool)
+                np.asarray(
+                    jax.device_get(solve_config).GoalSpec.GoalMask_unpacked, dtype=bool
+                )
                 if solve_config is not None
                 else None
             )
@@ -338,7 +336,7 @@ class PDDL(Puzzle):
 
         def img_parser(solve_config: "PDDL.SolveConfig", **kwargs) -> np.ndarray:
             goal_mask = np.asarray(
-                jax.device_get(solve_config).GoalSpec.GoalMask, dtype=bool
+                jax.device_get(solve_config).GoalSpec.GoalMask_unpacked, dtype=bool
             )
             img = np.zeros((grid_size, grid_size, 3), dtype=np.uint8)
             for i in range(num_atoms):

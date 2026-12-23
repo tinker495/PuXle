@@ -162,7 +162,7 @@ def build_state_string_parser(env: Any) -> Callable[..., str]:
         facts = {env.grounded_atoms[i] for i in np.flatnonzero(atoms)}
         goals: list[str] = []
         if solve_config is not None:
-            mask = jax.device_get(solve_config.GoalSpec.GoalMask)
+            mask = jax.device_get(solve_config.GoalSpec.GoalMask_unpacked)
             goals = [env.grounded_atoms[i] for i in np.flatnonzero(mask)]
         goal_set = set(goals)
         met = facts.intersection(goal_set)
@@ -254,7 +254,7 @@ def build_solve_config_string_parser(env: Any) -> Callable[..., str]:
         show_more: bool = False,
         **kwargs: Any,
     ) -> str:
-        mask = jax.device_get(solve_config.GoalSpec.GoalMask)
+        mask = jax.device_get(solve_config.GoalSpec.GoalMask_unpacked)
         goals = sorted(env.grounded_atoms[i] for i in np.flatnonzero(mask))
         sample = goals[: max(0, int(max_show))]
         lines: list[str] = []
