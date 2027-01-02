@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from functools import partial
+from operator import eq
 from typing import Annotated, Any
 
 import chex
@@ -10,6 +11,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.render.text import visible_width
 from puxle.utils.util import IMG_SIZE, coloring_str
 
@@ -461,6 +463,19 @@ class RubiksCube(Puzzle):
         return self.State.from_unpacked(shape=(24,), faces=sym_flat)
 
     @property
+    def identity_predicate(self) -> IdentityPredicate | None:
+        """
+        Equal stickers mean nothing moved when they identify every movable piece.
+
+        Up to size 3 every movable piece has a unique color set. Larger cubes in color mode
+        have interchangeable same-color centers, so equal states can respond differently to
+        the same moves relative to another state. Tile IDs keep every piece distinct.
+        """
+        if self.size > 3 and self.color_embedding:
+            return None
+        return eq
+
+    @property
     def inverse_action_map(self) -> jnp.ndarray | None:
         """Swap each pair of opposite turns about the same axis and slice."""
         pairs = jnp.arange(self.action_size).reshape(-1, _NUM_DIRECTIONS)
@@ -888,6 +903,9 @@ class RubiksCube(Puzzle):
 class RubiksCubeRandom(RubiksCube):
     """
     This class is a extension of RubiksCube, it will generate the state with random moves.
+
+    Only the goal is sampled and moves act the same way, so ``identity_predicate`` and the
+    costs built from it are those of ``RubiksCube`` for every goal.
     """
 
     @property

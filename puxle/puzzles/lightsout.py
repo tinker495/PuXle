@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from operator import eq
 from typing import Annotated
 
 import chex
@@ -9,6 +10,7 @@ import numpy as np
 from xtructure import FieldDescriptor, Xtructurable
 
 from puxle.core.puzzle_base import Puzzle, PuzzleMetadata
+from puxle.core.subword_costs import IdentityPredicate
 from puxle.utils.util import IMG_SIZE, colored_str
 
 TYPE = jnp.uint8
@@ -127,6 +129,11 @@ class LightsOut(Puzzle):
         This function should return a string representation of the action.
         """
         return action_to_char(action)
+
+    @property
+    def identity_predicate(self) -> IdentityPredicate:
+        """Presses XOR fixed masks, so an unchanged board means the presses cancel on any board."""
+        return eq
 
     @property
     def inverse_action_map(self) -> jnp.ndarray | None:
