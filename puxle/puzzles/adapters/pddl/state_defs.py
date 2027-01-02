@@ -36,25 +36,25 @@ def build_instance_context_class(env) -> type[Xtructurable]:
         pre_mask: Annotated[
             chex.Array,
             FieldDescriptor.tensor(
-                dtype=jnp.bool_, shape=(env.num_actions, env.num_atoms)
+                dtype=jnp.uint32, shape=(env.num_actions, env.num_packed_words)
             ),
         ]
         pre_neg_mask: Annotated[
             chex.Array,
             FieldDescriptor.tensor(
-                dtype=jnp.bool_, shape=(env.num_actions, env.num_atoms)
+                dtype=jnp.uint32, shape=(env.num_actions, env.num_packed_words)
             ),
         ]
         add_mask: Annotated[
             chex.Array,
             FieldDescriptor.tensor(
-                dtype=jnp.bool_, shape=(env.num_actions, env.num_atoms)
+                dtype=jnp.uint32, shape=(env.num_actions, env.num_packed_words)
             ),
         ]
         del_mask: Annotated[
             chex.Array,
             FieldDescriptor.tensor(
-                dtype=jnp.bool_, shape=(env.num_actions, env.num_atoms)
+                dtype=jnp.uint32, shape=(env.num_actions, env.num_packed_words)
             ),
         ]
 
@@ -64,7 +64,13 @@ def build_instance_context_class(env) -> type[Xtructurable]:
 def build_goal_spec_class(env) -> type[Xtructurable]:
     class GoalSpec(Xtructurable):
         GoalMask: Annotated[
-            chex.Array, FieldDescriptor.tensor(dtype=jnp.bool_, shape=(env.num_atoms,))
+            chex.Array,
+            FieldDescriptor.packed_tensor(shape=(env.num_atoms,), packed_bits=1),
         ]
+
+        if TYPE_CHECKING:
+
+            @property
+            def GoalMask_unpacked(self) -> chex.Array: ...
 
     return GoalSpec
